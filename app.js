@@ -56,7 +56,7 @@ const authErr = e => AUTH_ERR[e && e.code] || 'Something went wrong. Try again.'
 
 /* ---------- state ---------- */
 let me = null, hid = null, household = null;
-let months = {}, txns = [], loadedM = false, loadedT = false, unsubs = [];
+let months = {}, txns = [], moves = [], loadedM = false, loadedT = false, unsubs = [];
 let requests = [], seenReq = new Map(), payees = {};
 const members = () => (household && household.members) || [];
 const partnerIds = () => members().filter(u => me && u !== me.uid);
@@ -145,7 +145,7 @@ async function enterApp(user) {
 }
 function stopSubs() { unsubs.forEach(u => u()); unsubs = []; }
 function openHousehold(id) {
-  stopSubs(); hid = id; months = {}; txns = []; requests = []; seenReq = new Map(); loadedM = loadedT = false; household = null;
+  stopSubs(); hid = id; months = {}; txns = []; moves = []; requests = []; seenReq = new Map(); loadedM = loadedT = false; household = null;
   show('appView'); render();
   const onErr = e => { console.error(e); status(e.code === 'permission-denied' ? 'You no longer have access to this household.' : 'Lost the connection to your data. Reopen the app to reconnect.'); };
   unsubs.push(onSnapshot(hhRef(), s => { household = s.exists() ? s.data() : null; render(); }, onErr));
@@ -153,7 +153,10 @@ function openHousehold(id) {
     months = {}; s.forEach(d => months[d.id] = d.data()); loadedM = true; render(); setTimeout(checkDecisions, 300);
   }, onErr));
   unsubs.push(onSnapshot(collection(fs, 'households', id, 'txns'), s => {
-    txns = []; s.forEach(d => { const x = d.data(); if (x.month && typeof x.amount === 'number') txns.push({ id: d.id, ...x }); }); loadedT = true; render();
+    // Envelope spends and savings go in txns. Money in, bank matches and loan prepayments (kind set) go in moves.
+    txns = []; moves = [];
+    s.forEach(d => { const x = d.data(); if (!x.month || typeof x.amount !== 'number') return; (x.kind ? moves : txns).push({ id: d.id, ...x }); });
+    loadedT = true; render();
   }, onErr));
   unsubs.push(onSnapshot(collection(fs, 'households', id, 'requests'), s => {
     const next = []; s.forEach(d => { const r = d.data(); if (Array.isArray(r.changes)) next.push({ id: d.id, ...r }); });
@@ -192,8 +195,10 @@ function stats(k) {
   const plan = months[k] || null, env = (plan && plan.envelopes) || [];
   const t = txns.filter(x => x.month === k);
   const byId = Object.fromEntries(env.map(e => [e.id, e]));
-  const byEnv = {}; let unplanned = 0, saved = 0, spent = 0;
+  const byEnv = {}; let unplanned = 0, saved = 0, spent = 0, fromReserve = 0;
   for (const x of t) {
+    // Paid from Reserve: shown in the envelope's list but kept out of this month's limit and budget.
+    if (x.fromReserve) { fromReserve += x.amount; continue; }
     const e = byId[x.envelopeId];
     if (e) byEnv[e.id] = (byEnv[e.id] || 0) + x.amount; else unplanned += x.amount;
     if (e && isSave(e)) saved += x.amount; else spent += x.amount;
@@ -201,7 +206,7 @@ function stats(k) {
   const spendEnv = env.filter(e => !isSave(e)), saveEnv = env.filter(isSave);
   const sumLimits = list => list.reduce((a, e) => a + (+e.limit || 0), 0);
   return {
-    plan, env, spendEnv, saveEnv, t, byEnv, unplanned,
+    plan, env, spendEnv, saveEnv, t, tb: t.filter(x => !x.fromReserve), byEnv, unplanned, fromReserve,
     budget: sumLimits(spendEnv), spent, saveTarget: sumLimits(saveEnv), saved, total: spent + saved,
     salary: plan ? +plan.salary || 0 : 0,
   };
@@ -215,7 +220,7 @@ function fundTotal(e) {
 }
 const dayFrac = k => k < THIS ? 1 : k > THIS ? 0 : new Date().getDate() / daysIn(k);
 const prevPlanKey = k => Object.keys(months).filter(x => x < k).sort().pop() || null;
-const allKeys = () => [...new Set([...Object.keys(months), ...txns.map(x => x.month)])].sort();
+const allKeys = () => [...new Set([...Object.keys(months), ...txns.map(x => x.month), ...moves.map(x => x.month)])].sort();
 const whoName = u => !u ? '' : u === (me && me.uid) ? 'you' : ((household && household.memberNames && household.memberNames[u]) || 'partner');
 
 /* ---------- render ---------- */
@@ -246,6 +251,7 @@ function renderMonth() {
     main.innerHTML = approvalsHTML() + `<div class="empty"><h2>No envelopes for ${label(cur)} yet</h2>
       <p>When salary comes in, enter it and set a limit for each envelope. Then log each spend against an envelope and the balances update straight away${partnerIds().length ? ' on every phone sharing this budget' : ''}.</p>
       <div class="row">${prev ? `<button class="btn primary" data-act="copy" data-k="${prev}">Copy ${label(prev, true)} envelopes</button>` : ''}<button class="btn ${prev ? '' : 'primary'}" data-act="fresh">${prev ? 'Start from scratch' : 'Set up envelopes'}</button></div>
+      ${prev ? `<button class="link" data-act="review">Plan ${label(cur, true)} from a review of ${label(prev, true)}</button>` : ''}
       <button class="link" data-act="stmt">Not sure how much to put in each? Get suggestions from a bank statement</button>
     </div>${s.t.length ? ledgerHTML(s) : ''}`;
     return;
@@ -278,8 +284,10 @@ function renderMonth() {
       <div><dt>Envelopes over limit</dt><dd class="${overN ? 'neg' : ''}">${overN} of ${s.spendEnv.length}</dd></div>
       <div><dt>Emergency overrides</dt><dd>${overridesUsed(cur)} of ${rules().overridesPerMonth}</dd></div>
     </dl>
-    <button class="btn" data-act="edit" style="align-self:flex-start">Edit salary & envelopes</button>
+    <div class="row"><button class="btn" data-act="edit">Edit salary & envelopes</button><button class="btn" data-act="review">${cur < THIS ? 'Month review' : 'Plan next month'}</button></div>
   </section>
+  ${streakChips()}
+  ${reserveHTML(cur)}
   <section><div class="sechead"><h2>Spending</h2><span class="label">Tap one to log a spend</span></div><div class="envs">`;
   for (const e of s.spendEnv) {
     const sp = s.byEnv[e.id] || 0, lim = +e.limit || 0, st = envStatus(e, sp, frac), w = lim ? Math.min(100, sp / lim * 100) : (sp ? 100 : 0);
@@ -320,10 +328,10 @@ function approvalsHTML() {
   if (!pend.length) return '';
   let h = `<section class="approvals"><div class="sechead"><h2>Waiting for approval</h2><span class="label">${pend.length}</span></div>`;
   for (const r of pend) {
-    const mine = r.requestedBy === me.uid, isTxn = r.changes.some(c => c.kind === 'txn');
+    const mine = r.requestedBy === me.uid, isTxn = r.changes.some(c => c.kind === 'txn'), isRes = r.changes.some(c => c.kind === 'reserve');
     const lines = r.changes.map(describeChange).join('');
     h += `<div class="appr ${mine ? 'mine' : ''}">
-      <p class="who">${mine ? 'You asked ' + esc(partnerLabel()) : esc(cap(whoName(r.requestedBy))) + (isTxn ? ' asks to change a logged entry' : r.changes.every(c => c.isNew) ? ' asks to add' : ' asks to raise')} · ${label(r.month, true)}</p>
+      <p class="who">${mine ? 'You asked ' + esc(partnerLabel()) : esc(cap(whoName(r.requestedBy))) + (isRes ? ' asks to use Reserve' : isTxn ? ' asks to change a logged entry' : r.changes.every(c => c.isNew) ? ' asks to add' : ' asks to raise')} · ${label(r.month, true)}</p>
       <ul>${lines}</ul>${r.reason ? `<p class="reason">“${esc(r.reason)}”</p>` : ''}
       <div class="row">${mine
         ? `<button class="btn small" data-act="rq-cancel" data-id="${esc(r.id)}">Withdraw request</button>`
@@ -335,6 +343,7 @@ function approvalsHTML() {
 
 // One line per requested change: a limit increase, a rule change, or an edit to a logged entry.
 function describeChange(c) {
+  if (c.kind === 'reserve') return `<li><b>${esc(reserveUseText(c))}</b></li>`;
   if (c.kind === 'txn') {
     const b = c.before || {}, a = c.after || {}, when = b.date ? new Date(b.date + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '';
     if (c.action === 'delete') return `<li><b>Delete</b> ${fmt(b.amount)} from ${esc(b.envelopeName || 'an envelope')} <span class="quiet">(${when}${b.note ? ', ' + esc(b.note) : ''})</span></li>`;
@@ -370,6 +379,7 @@ function decideRequest(id, approve) {
   const batch = writeBatch(fs);
   if (approve) {
     for (const c of r.changes.filter(c => c.kind === 'txn')) applyTxnChange(batch, c.txnId, c.action, c.after);
+    for (const c of r.changes.filter(c => c.kind === 'reserve')) applyReserveUse(batch, c, r.reason || '', r.requestedBy);
     const envChanges = r.changes.filter(c => !c.kind), ruleChanges = r.changes.filter(c => c.kind === 'rule');
     if (envChanges.length) {
       const plan = months[r.month];
@@ -390,6 +400,7 @@ function decideRequest(id, approve) {
   batch.update(doc(fs, 'households', hid, 'requests', id), { status: approve ? 'approved' : 'declined', decidedBy: me.uid, decidedAt: Date.now() });
   batch.commit().catch(x => { console.error(x); toast('Could not save your answer. Try again.'); });
   const isTxn = r.changes.some(c => c.kind === 'txn');
+  if (r.changes.some(c => c.kind === 'reserve')) { toast(approve ? 'Approved. Reserve is updated.' : 'Declined. Reserve stays as it was.'); return; }
   toast(approve ? (isTxn ? 'Approved. The entry is updated.' : 'Approved. The new limits apply now.') : (isTxn ? 'Declined. The entry stays as it was.' : 'Declined. The limits stay as they were.'));
 }
 
@@ -417,6 +428,7 @@ function checkDecisions() {
   const who = cap(whoName(r.decidedBy));
   $('#noticeTitle').textContent = `${who} declined your request`;
   $('#noticeList').innerHTML = r.changes.map(c => {
+    if (c.kind === 'reserve') return `<li>${esc(reserveUseText(c))}: not approved.</li>`;
     if (c.kind === 'txn') return `<li>Your change to a logged ${fmt((c.before || {}).amount || 0)} entry was not made.</li>`;
     if (c.kind === 'rule') return `<li>${esc(c.name)} stays at ${fmtRule(c, c.from)} (you asked for ${fmtRule(c, c.to)}).</li>`;
     if (c.isNew || c.from === 0) return `<li>New envelope <b>${esc(c.name)}</b> (${fmt(c.to)}) was not added.</li>`;
@@ -455,7 +467,7 @@ function ledgerHTML(s) {
       const meta = [title !== en ? en : '', x.payeeName && title !== x.payeeName ? x.payeeName : '', x.via === 'upi' ? 'UPI' : '', who ? 'by ' + who : ''].filter(Boolean).map(esc).join(' · ');
       const savingTx = isSave(s.env.find(v => v.id === x.envelopeId));
       const pendingEdit = requests.some(r => r.status === 'pending' && r.changes.some(c => c.kind === 'txn' && c.txnId === x.id));
-      h += `<div class="tx"><div class="what"><div class="note">${esc(title)}${savingTx ? ' <span class="pill done">Saving</span>' : ''}${x.override ? ' <span class="pill warn">Override</span>' : ''}${x.breach ? ' <span class="pill over">Limit broken</span>' : ''}${pendingEdit ? ' <span class="pill warn">Change pending</span>' : ''}</div><div class="meta">${meta}${x.editedAt ? ' · edited' : ''}${(x.override || x.breach) && x.overrideReason ? '<br>Reason: ' + esc(x.overrideReason) : ''}</div></div>
+      h += `<div class="tx"><div class="what"><div class="note">${esc(title)}${savingTx ? ' <span class="pill done">Saving</span>' : ''}${x.override ? ' <span class="pill warn">Override</span>' : ''}${x.breach ? ' <span class="pill over">Limit broken</span>' : ''}${x.fromReserve ? ' <span class="pill done">From Reserve</span>' : ''}${pendingEdit ? ' <span class="pill warn">Change pending</span>' : ''}</div><div class="meta">${meta}${x.editedAt ? ' · edited' : ''}${(x.override || x.breach) && x.overrideReason ? '<br>Reason: ' + esc(x.overrideReason) : x.fromReserve && x.reason ? '<br>Reason: ' + esc(x.reason) : ''}</div></div>
         <span class="amt">${fmt(x.amount)}</span><button class="del" data-act="edit-tx" data-id="${esc(x.id)}">Edit</button></div>`;
     }
     h += '</div>';
@@ -505,8 +517,9 @@ function renderTrends() {
     }
     h += '</tbody></table></div></section>';
   }
+  h = netWorthHTML() + h + taxHTML(cur > THIS ? THIS : cur) + badgesHTML();
   main.innerHTML = h;
-  barChart($('#barChart'), data); cumChart($('#cumChart'), cur);
+  barChart($('#barChart'), data); cumChart($('#cumChart'), cur); nwChart($('#nwChart'));
 }
 
 function barChart(el, data) {
@@ -528,7 +541,7 @@ function cumChart(el, k) {
   const st = stats(k), N = daysIn(k), last = k < THIS ? N : k > THIS ? 0 : new Date().getDate();
   if (!st.budget && !st.spent) { el.innerHTML = '<p class="quiet">No budget or spends for this month yet.</p>'; el.style.minHeight = '0'; return; }
   el.style.minHeight = '';
-  const daily = Array(N + 1).fill(0); for (const x of st.t) { const d = +x.date.slice(8, 10); if (d >= 1 && d <= N) daily[d] += x.amount; }
+  const daily = Array(N + 1).fill(0); for (const x of st.tb) { const d = +x.date.slice(8, 10); if (d >= 1 && d <= N) daily[d] += x.amount; }
   const cum = [0]; for (let d = 1; d <= N; d++) cum[d] = cum[d - 1] + daily[d];
   const W = Math.max(260, el.clientWidth), H = 210, pL = 48, pR = 14, pT = 16, pB = 26, iw = W - pL - pR, ih = H - pT - pB;
   const max = Math.max(1, st.budget, cum[Math.max(last, 0)] || 0); const { step, top } = nice(max * 1.05, 4);
@@ -549,7 +562,7 @@ function cumChart(el, k) {
 /* ---------- sheets ---------- */
 // The phone's back button closes an open sheet instead of leaving the app:
 // opening a sheet adds one history entry; going back (button or gesture) closes it.
-const SHEETS = ['addSheet', 'planSheet', 'acctSheet', 'paySheet', 'confirmSheet', 'fundsSheet', 'editSheet', 'stmtSheet', 'noticeSheet'];
+const SHEETS = ['addSheet', 'planSheet', 'acctSheet', 'paySheet', 'confirmSheet', 'fundsSheet', 'editSheet', 'stmtSheet', 'noticeSheet', 'inSheet', 'bankSheet', 'useSheet', 'reviewSheet', 'exportSheet'];
 let sheetEntry = false;
 const anySheetOpen = () => SHEETS.some(id => !$('#' + id).hidden);
 function pushSheetEntry() { if (!sheetEntry) { history.pushState({ sheet: true }, ''); sheetEntry = true; } }
@@ -597,7 +610,7 @@ function envTxnsHTML(s, e) {
   return head + '<ul>' + list.map(x => {
     const d = new Date(x.date + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
     const who = partnerIds().length ? ' · ' + whoName(x.by) : '';
-    const tag = x.override ? ' · override' : x.breach ? ' · limit broken' : '';
+    const tag = x.fromReserve ? ' · from Reserve' : x.override ? ' · override' : x.breach ? ' · limit broken' : '';
     return `<li><span class="w"><b>${esc(x.note || x.payeeName || e.name)}</b><small>${d}${esc(who)}${tag}</small></span><span class="a">${fmt(x.amount)}</span><button class="del" data-edit-tx="${esc(x.id)}">Edit</button></li>`;
   }).join('') + '</ul>';
 }
@@ -791,7 +804,7 @@ $('#plan-save').addEventListener('click', () => {
 });
 
 /* ---------- household rules ---------- */
-const DEFAULT_RULES = { miscThreshold: 500, overridesPerMonth: 2, overrideCap: 5000, fdRate: 6.25 };
+const DEFAULT_RULES = { miscThreshold: 500, overridesPerMonth: 2, overrideCap: 5000, fdRate: 6.25, reserveGoal: 6 };
 // A solo user's increase to the override rules waits until next month (rulesNext), so it can't be used to escape this month's limits.
 const rules = () => {
   const base = { ...DEFAULT_RULES, ...((household && household.rules) || {}) }, nx = household && household.rulesNext;
@@ -806,7 +819,7 @@ const overridesLeft = k => Math.max(0, rules().overridesPerMonth - overridesUsed
 
 function fillRules() {
   const r = rules();
-  $('#r-misc').value = r.miscThreshold; $('#r-ovr').value = r.overridesPerMonth; $('#r-cap').value = r.overrideCap; $('#r-fd').value = r.fdRate;
+  $('#r-misc').value = r.miscThreshold; $('#r-ovr').value = r.overridesPerMonth; $('#r-cap').value = r.overrideCap; $('#r-fd').value = r.fdRate; $('#r-goal').value = r.reserveGoal;
   $('#rulesNote').textContent = partnerIds().length
     ? `Raising the number or size of overrides needs ${partnerLabel()}’s approval. Lowering them applies at once.`
     : 'An emergency override lets one spend go over an envelope’s limit, or raises a limit mid-month, with a reason. When none are left, limits stay as they are until next month. Raising these two numbers takes effect from next month; lowering them applies at once.';
@@ -816,10 +829,11 @@ function fillRules() {
 }
 $('#saveRules').addEventListener('click', () => {
   const cur0 = rules(), m = $('#rulesMsg');
-  const next = { miscThreshold: Math.round(+$('#r-misc').value), overridesPerMonth: Math.round(+$('#r-ovr').value), overrideCap: Math.round(+$('#r-cap').value), fdRate: Math.round(+$('#r-fd').value * 100) / 100 };
+  const next = { miscThreshold: Math.round(+$('#r-misc').value), overridesPerMonth: Math.round(+$('#r-ovr').value), overrideCap: Math.round(+$('#r-cap').value), fdRate: Math.round(+$('#r-fd').value * 100) / 100, reserveGoal: Math.round(+$('#r-goal').value) };
+  if (!(next.reserveGoal >= 1 && next.reserveGoal <= 24)) return msg(m, 'Set the Reserve goal between 1 and 24 months.');
   if (!(next.fdRate > 0 && next.fdRate < 20)) return msg(m, 'Enter an FD rate between 0 and 20%.');
   if (!(next.miscThreshold >= 0) || !(next.overridesPerMonth >= 0 && next.overridesPerMonth <= 10) || !(next.overrideCap >= 0)) return msg(m, 'Use whole numbers. Overrides can be 0 to 10 a month.');
-  const direct = { 'rules.miscThreshold': next.miscThreshold, 'rules.fdRate': next.fdRate, 'rules.overridesPerMonth': cur0.overridesPerMonth, 'rules.overrideCap': cur0.overrideCap, rulesNext: null }, changes = [];
+  const direct = { 'rules.miscThreshold': next.miscThreshold, 'rules.fdRate': next.fdRate, 'rules.reserveGoal': next.reserveGoal, 'rules.overridesPerMonth': cur0.overridesPerMonth, 'rules.overrideCap': cur0.overrideCap, rulesNext: null }, changes = [];
   let later = false;
   for (const k of ['overridesPerMonth', 'overrideCap']) {
     if (next[k] > cur0[k] && partnerIds().length) changes.push({ kind: 'rule', key: k, name: RULE_NAMES[k], from: cur0[k], to: next[k] });
@@ -1172,6 +1186,130 @@ function planHTML(e) {
   return h + '</span>';
 }
 
+/* ---------- loans, net worth, tax tracker, streaks ---------- */
+const LOAN_RE = /loan|\bemi\b/i;
+// What's still owed on a loan at the end of month k: starts from the amount entered, then each logged EMI
+// pays the month's interest first and the rest reduces the loan; a prepayment from Reserve reduces it fully.
+function loanOutstanding(id, k) {
+  const L = household && household.loans && household.loans[id]; if (!L || !(+L.outstanding > 0)) return 0;
+  const name = (L.name || '').trim().toLowerCase(), r = (+L.rate || 0) / 1200, setAt = +L.setAt || 0;
+  const pays = [
+    ...txns.filter(t => !t.fromReserve && (t.envelopeId === id || (t.envelopeName || '').trim().toLowerCase() === name) && (t.at || 0) > setAt && t.month <= k).map(t => ({ at: t.at, amt: t.amount, emi: true })),
+    ...moves.filter(m => m.kind === 'prepay' && m.loanId === id && (m.at || 0) > setAt && m.month <= k).map(m => ({ at: m.at, amt: m.amount, emi: false })),
+  ].sort((a, b) => a.at - b.at);
+  let o = +L.outstanding;
+  for (const p of pays) o = Math.max(0, p.emi ? o - (p.amt - o * r) : o - p.amt);
+  return o;
+}
+const loansTotal = k => Object.keys((household && household.loans) || {}).reduce((a, id) => a + loanOutstanding(id, k), 0);
+// Savings and investments at amount put in (not market value), at the end of month k.
+function fundsAt(k) {
+  const seen = new Map();
+  for (const key of Object.keys(months)) for (const e of months[key].envelopes || []) if (isSave(e)) { const n = e.name.trim().toLowerCase(); if (!seen.has(n)) seen.set(n, new Set()); seen.get(n).add(e.id); }
+  let total = 0;
+  for (const [n, ids] of seen) {
+    for (const id of ids) { const f = household && household.funds && household.funds[id]; if (f) { total += +f.opening || 0; break; } }
+    total += sumAmt(txns.filter(t => t.month <= k && (ids.has(t.envelopeId) || (t.envelopeName || '').trim().toLowerCase() === n)));
+  }
+  return total;
+}
+function netWorthAt(k) { const res = bankEstimate(k), fu = fundsAt(k), lo = loansTotal(k); return { res, fu, lo, nw: res + fu - lo }; }
+
+function netWorthHTML() {
+  const n = netWorthAt(THIS);
+  return `<section class="panel"><div class="sechead"><h2>Net worth</h2><button class="link" data-act="funds">Savings &amp; loans</button></div>
+    <div class="nwbig ${n.nw < 0 ? 'neg' : ''}">${n.nw < 0 ? '−' : ''}${fmt(Math.abs(n.nw))}</div>
+    <div class="passbook">
+      <div class="pb"><span>Reserve (bank estimate)</span><b>${fmt(n.res)}</b></div>
+      <div class="pb"><span>Savings &amp; investments (amount put in)</span><b class="pos">+ ${fmt(n.fu)}</b></div>
+      <div class="pb"><span>Loans still owed</span><b class="neg">− ${fmt(n.lo)}</b></div>
+    </div>
+    <div id="nwChart" class="chart"></div>
+    <p class="quiet small">${hasBankMatch() ? '' : 'Set your bank balance under Reserve for an accurate figure. '}Investments are counted at the amount you put in, not today’s market value. Add what you owe on each loan in “Savings &amp; loans”.</p></section>`;
+}
+function nwChart(el) {
+  const keys = allKeys().filter(k => k <= THIS).slice(-12); if (keys.length < 2) { el.innerHTML = '<p class="quiet">The trend appears after two months.</p>'; el.style.minHeight = '0'; return; }
+  const vals = keys.map(k => netWorthAt(k).nw);
+  const W = Math.max(260, el.clientWidth), H = 170, pL = 52, pR = 14, pT = 14, pB = 24, iw = W - pL - pR, ih = H - pT - pB;
+  const lo = Math.min(0, ...vals), hi = Math.max(1, ...vals), { step } = nice(hi - lo || 1, 4);
+  const bot = Math.floor(lo / step) * step, top = Math.ceil(hi / step) * step;
+  const x = i => pL + (keys.length === 1 ? iw / 2 : i / (keys.length - 1) * iw), y = v => pT + ih - (v - bot) / (top - bot || 1) * ih;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Net worth by month">`;
+  for (let v = bot; v <= top + 1e-6; v += step) svg += `<line class="grid" x1="${pL}" x2="${W - pR}" y1="${y(v)}" y2="${y(v)}"/><text class="ax" x="${pL - 6}" y="${y(v) + 4}" text-anchor="end">${v < 0 ? '−' : ''}${short(Math.abs(v))}</text>`;
+  let path = ''; vals.forEach((v, i) => { path += (i ? ' L' : 'M') + x(i) + ',' + y(v); });
+  svg += `<path class="line" d="${path}"/>`;
+  vals.forEach((v, i) => { svg += `<circle class="dot" cx="${x(i)}" cy="${y(v)}" r="3.5"><title>${label(keys[i], true)}: ${fmt(v)}</title></circle>`; if (i === 0 || i === keys.length - 1 || keys.length <= 6) svg += `<text class="ax" x="${x(i)}" y="${H - 6}" text-anchor="middle">${monShort(keys[i])}</text>`; });
+  el.innerHTML = svg + '</svg>';
+}
+
+// Tax-saving tracker under the Income-tax Act, 2025 (old tax regime only). Limits per tax year (April–March).
+const TAX_SECTIONS = [
+  { key: '123', name: 'Section 123 (old 80C): PPF, ELSS, life insurance, tax-saver FD, Sukanya, NSC', limit: 150000, re: /ppf|elss|tax ?saver|\bnsc\b|sukanya|\bssy\b|\blic\b|life ?ins|term ?(plan|ins)|\bvpf\b|\bulip\b/i },
+  { key: '124', name: 'Section 124(3) (old 80CCD(1B)): your own NPS, extra', limit: 50000, re: /\bnps\b/i },
+  { key: '126', name: 'Section 126 (old 80D): health insurance for you and family', limit: 25000, re: /health ?ins|mediclaim|medical ?ins|star ?health|care ?health|niva|health ?policy/i },
+];
+const taxYearOf = k => { const [y, m] = k.split('-').map(Number); const start = m >= 4 ? y : y - 1; return { start, from: `${start}-04`, to: `${start + 1}-03`, label: `${start}-${String(start + 1).slice(2)}` }; };
+const taxTagOf = name => { const n = name.trim().toLowerCase(), t = household && household.taxTags && household.taxTags[n.replace(/[.#$/[\]~*]/g, '_')]; if (t) return t; const s = TAX_SECTIONS.find(x => x.re.test(name)); return s ? s.key : 'none'; };
+function taxHTML(k) {
+  const ty = taxYearOf(k), names = new Map();
+  for (const key of Object.keys(months)) for (const e of months[key].envelopes || []) { const n = e.name.trim().toLowerCase(); if (!names.has(n)) names.set(n, e.name.trim()); }
+  const paid = n => sumAmt(txns.filter(t => t.month >= ty.from && t.month <= ty.to && (t.envelopeName || '').trim().toLowerCase() === n));
+  const by = { '123': 0, '124': 0, '126': 0 }, rows = [];
+  for (const [n, name] of names) { const tag = taxTagOf(name); const amt = paid(n); if (tag !== 'none' || TAX_SECTIONS.some(x => x.re.test(name))) rows.push({ n, name, tag, amt }); if (by[tag] != null) by[tag] += amt; }
+  // NPS beyond the extra ₹50,000 can count under Section 123.
+  if (by['124'] > 50000) { by['123'] += by['124'] - 50000; by['124'] = 50000; }
+  let h = `<section class="panel"><div class="sechead"><h2>Tax saving · tax year ${ty.label}</h2><span class="label">old regime</span></div>`;
+  for (const sct of TAX_SECTIONS) {
+    const v = by[sct.key], w = Math.min(100, v / sct.limit * 100);
+    h += `<div class="taxrow"><div class="label">${esc(sct.name)}</div><span class="meter"><i style="width:${w}%"></i></span><small>${fmt(Math.min(v, sct.limit))} of ${fmt(sct.limit)}${v < sct.limit ? ` · ${fmt(sct.limit - v)} more can be saved` : ' · full'}</small></div>`;
+  }
+  h += `<details class="more"><summary>Which envelopes count (${rows.length})</summary><ul class="mvlist">${rows.map(r => `<li><span class="w"><b>${esc(r.name)}</b><small>${fmt(r.amt)} this tax year</small></span><select data-taxtag="${esc(r.n)}" aria-label="Tax section for ${esc(r.name)}">${[['123', 'Section 123'], ['124', 'Section 124(3) NPS'], ['126', 'Section 126 health'], ['none', 'Not for tax']].map(([v, l]) => `<option value="${v}" ${r.tag === v ? 'selected' : ''}>${l}</option>`).join('')}</select></li>`).join('') || '<li class="quiet">No tax-saving envelopes found. Name them clearly, e.g. “PPF”, “NPS”, “Health insurance”.</li>'}</ul></details>
+    <p class="quiet small">Only payments logged in SpendWise are counted. EPF from salary, home-loan principal and children’s tuition fees also count under Section 123 if you claim them. These deductions apply only if you file under the old tax regime; check with your CA.</p></section>`;
+  return h;
+}
+
+// Streaks and badges, worked out from the logged months.
+function closedMonths() { return Object.keys(months).filter(k => k < THIS).sort(); }
+const withinLimits = k => { const st = stats(k); return st.spendEnv.length > 0 && st.spendEnv.every(e => (st.byEnv[e.id] || 0) <= (+e.limit || 0)); };
+function cleanStreak() { let n = 0; for (const k of closedMonths().reverse()) { if (withinLimits(k)) n++; else break; } return n; }
+const DISCRETIONARY_RE = /eat|food|dining|swiggy|zomato|shop|entertain|movie|party|outing|cafe/i;
+function noSpendStreak() {
+  if (!months[THIS]) return null;
+  const st = stats(THIS), today = new Date().getDate(); let best = null;
+  for (const e of st.spendEnv.filter(e => DISCRETIONARY_RE.test(e.name))) {
+    const last = st.tb.filter(x => x.envelopeId === e.id).map(x => +x.date.slice(8, 10)).sort((a, b) => b - a)[0] || 0;
+    const days = today - last; if (days >= 3 && (!best || days > best.days)) best = { days, name: e.name };
+  }
+  return best;
+}
+function streakChips() {
+  if (cur !== THIS) return '';
+  const c = cleanStreak(), ns = noSpendStreak(), bits = [];
+  if (c > 0) bits.push(`<span class="chip on">${c} month${c > 1 ? 's' : ''} in a row within every limit</span>`);
+  if (ns) bits.push(`<span class="chip">${ns.days} days without ${esc(ns.name)}</span>`);
+  return bits.length ? `<div class="chips streaks">${bits.join('')}</div>` : '';
+}
+function badges() {
+  // Reserve badges count only once Reserve is anchored to the real bank balance.
+  const closed = closedMonths(), cover = hasBankMatch() && spendBudgetRef() > 0 ? Math.max(0, reserveNow()) / spendBudgetRef() : 0;
+  const longest = (() => { let best = 0, run = 0; for (const k of closed) { run = withinLimits(k) ? run + 1 : 0; best = Math.max(best, run); } return best; })();
+  return [
+    { name: 'First budget', got: Object.keys(months).length > 0, how: 'Set up a month’s envelopes' },
+    { name: 'Clean month', got: closed.some(withinLimits), how: 'Finish a month within every limit' },
+    { name: 'Three in a row', got: longest >= 3, how: 'Three months in a row within every limit' },
+    { name: 'No overrides', got: closed.some(k => stats(k).plan && overridesUsed(k) === 0), how: 'Finish a month without an emergency override' },
+    { name: 'Saver', got: closed.some(k => { const st = stats(k); return st.saveTarget > 0 && st.saved >= st.saveTarget; }), how: 'Meet every savings target in a month' },
+    { name: 'Bank matched', got: hasBankMatch(), how: 'Match SpendWise with your bank balance' },
+    { name: 'Reserve: 1 month', got: cover >= 1, how: 'Reserve covers a month of spending' },
+    { name: 'Reserve: 3 months', got: cover >= 3, how: 'Reserve covers three months of spending' },
+    { name: 'Reserve: 6 months', got: cover >= 6, how: 'Reserve covers six months of spending' },
+  ];
+}
+function badgesHTML() {
+  const b = badges(), got = b.filter(x => x.got).length;
+  return `<section class="panel"><div class="sechead"><h2>Badges</h2><span class="label">${got} of ${b.length}</span></div><div class="badges">${b.map(x => `<div class="badge ${x.got ? 'got' : ''}"><b>${esc(x.name)}</b><small>${esc(x.how)}</small></div>`).join('')}</div></section>`;
+}
+
 /* ---------- savings details: opening balances and fixed-term plans ---------- */
 function openFunds() {
   const s = stats(cur);
@@ -1196,6 +1334,22 @@ function openFunds() {
     </fieldset>`;
   }).join('') || '<p class="quiet">No savings envelopes this month. Mark one as Save in “Edit salary &amp; envelopes” first.</p>';
   for (const fsEl of document.querySelectorAll('#funds-rows .fund')) previewPlan(fsEl);
+  // Loans: EMI envelopes this month, plus any loan already set up.
+  const loans = (household && household.loans) || {};
+  const loanEnvs = s.spendEnv.filter(e => LOAN_RE.test(e.name) || loans[e.id]);
+  for (const [id, L] of Object.entries(loans)) if (L && !loanEnvs.some(e => e.id === id)) loanEnvs.push({ id, name: L.name });
+  $('#loan-rows').innerHTML = loanEnvs.map(e => {
+    const L = loans[e.id] || {}, id = esc(e.id), now = L.outstanding ? Math.round(loanOutstanding(e.id, THIS)) : '';
+    return `<fieldset class="fund loan" data-loan="${id}" data-name="${esc(e.name)}">
+      <legend>${esc(e.name)}</legend>
+      <div class="grid2">
+        <div class="field"><label for="lo-${id}">Still owed today (₹)</label><input id="lo-${id}" data-k="outstanding" type="number" inputmode="decimal" min="0" step="1" value="${now}" placeholder="e.g. 450000"></div>
+        <div class="field"><label for="lr-${id}">Interest (% a year)</label><input id="lr-${id}" data-k="rate" type="number" inputmode="decimal" min="0" max="40" step="0.05" value="${L.rate != null ? esc(L.rate) : ''}" placeholder="e.g. 9.5"></div>
+        <div class="field"><label for="le-${id}">Last EMI (month)</label><input id="le-${id}" data-k="endMonth" type="month" value="${esc(L.endMonth || '')}"></div>
+      </div>
+      ${L.outstanding ? `<small class="quiet">Set to ${fmt(L.outstanding)} on ${fmtDate(new Date(L.setAt || Date.now()).toISOString().slice(0, 10))}; lowered since by EMIs and prepayments logged.</small>` : ''}
+    </fieldset>`;
+  }).join('') || '<p class="quiet">No loan envelopes this month. An envelope with “loan” or “EMI” in its name shows up here.</p>';
   msg($('#funds-msg'), ''); openSheet('fundsSheet');
 }
 function readFund(fsEl) {
@@ -1223,9 +1377,21 @@ $('#funds-save').addEventListener('click', () => {
     upd[k + 'opening'] = f.opening; upd[k + 'name'] = fsEl.dataset.name; upd[k + 'updatedAt'] = Date.now(); upd[k + 'by'] = me.uid;
     upd[k + 'plan'] = f.inst > 0 ? { inst: f.inst, n: f.n, paidBefore: f.paidBefore, maturity: f.maturity, due: f.due } : null;
   }
+  for (const el of document.querySelectorAll('#loan-rows .loan')) {
+    const v = k => { const i = el.querySelector(`[data-k="${k}"]`); return i ? i.value.trim() : ''; };
+    const id = el.dataset.loan, L = (household && household.loans && household.loans[id]) || null;
+    const out = v('outstanding') === '' ? null : Math.round(+v('outstanding')), rate = v('rate') === '' ? 0 : +v('rate');
+    if (out != null && out < 0) return msg(err, 'Loan amounts can’t be negative.');
+    if (out == null && !L) continue;
+    const k = 'loans.' + id + '.';
+    const changed = !L || out !== Math.round(loanOutstanding(id, THIS)) || rate !== (+L.rate || 0);
+    // Re-anchor the loan only when the owed amount or rate was changed by hand.
+    if (changed) { upd[k + 'outstanding'] = out || 0; upd[k + 'rate'] = rate; upd[k + 'setAt'] = Date.now(); }
+    upd[k + 'name'] = el.dataset.name; upd[k + 'endMonth'] = v('endMonth');
+  }
   if (!Object.keys(upd).length) { closeSheets(); return; }
   updateDoc(hhRef(), upd).catch(x => { console.error(x); toast('Savings details could not be saved. Try again.'); });
-  closeSheets(); toast('Savings details saved');
+  closeSheets(); toast('Saved');
 });
 
 /* ---------- suggestions from bank statements (read on this phone only) ---------- */
@@ -1439,7 +1605,439 @@ $('#acctReset').addEventListener('click', async () => {
 const clearStatements = () => { stmt = { mod: stmt.mod, files: [], result: null, sel: {}, salary: 0 }; };
 $('#acctOut').addEventListener('click', () => { closeSheets(); clearStatements(); signOut(auth); });
 
+/* ---------- Reserve: money left over, carried forward month after month ---------- */
+// Every month: salary + money in − everything paid (spends, savings, Reserve uses, loan prepayments) ± bank matches.
+// Whatever is left at month-end joins Reserve. Reserve is only touched by an approved "Use Reserve".
+const sumAmt = list => list.reduce((a, x) => a + x.amount, 0);
+function flow(k) {
+  const st = stats(k), all = st.t;
+  const moneyIn = sumAmt(moves.filter(m => m.kind === 'in' && m.month === k));
+  const adj = moves.filter(m => m.kind === 'adjust' && !m.start && m.month === k).reduce((a, m) => a + (m.dir === 'in' ? m.amount : -m.amount), 0);
+  const prepay = sumAmt(moves.filter(m => m.kind === 'prepay' && m.month === k));
+  const used = st.fromReserve + prepay; // drawn from Reserve this month
+  const net = st.salary + moneyIn - sumAmt(all) - prepay + adj;
+  return { k, salary: st.salary, moneyIn, spent: st.spent, saved: st.saved, used, adj, net, toReserve: net + used };
+}
+// Reserve at the start of month k = everything left over in all earlier months (and bank matches).
+// The first "Set bank balance" is money that was already there, so it counts from the very first month.
+const startBalance = () => moves.filter(m => m.kind === 'adjust' && m.start).reduce((a, m) => a + (m.dir === 'in' ? m.amount : -m.amount), 0);
+function reserveOpening(k) { return startBalance() + allKeys().filter(x => x < k).reduce((a, x) => a + flow(x).net, 0); }
+// Reserve available to use now: opening, minus what was already drawn from it this month.
+function reserveNow() { const f = flow(THIS); return reserveOpening(THIS) - f.used; }
+// Estimated bank balance at the end of month k (or now, for the current month).
+function bankEstimate(k) { return reserveOpening(k) + flow(k).net; }
+const spendBudgetRef = () => { const k = months[THIS] ? THIS : prevPlanKey(THIS); return k ? stats(k).budget : 0; };
+const hasBankMatch = () => moves.some(m => m.kind === 'adjust');
+
+function reserveHTML(k) {
+  const f = flow(k), open = reserveOpening(k), closed = k < THIS, future = k > THIS;
+  const row = (l, v, cls = '', sign = '') => `<div class="pb"><span>${l}</span><b class="${cls}">${sign}${fmt(Math.abs(v))}</b></div>`;
+  let h = `<section class="panel reserve"><div class="sechead"><h2>Reserve &amp; bank</h2>${hasBankMatch() ? '' : '<span class="label">Not matched with bank yet</span>'}</div><div class="passbook">`;
+  h += row(`Reserve at the start of ${label(k, true)}`, open, open < 0 ? 'neg' : '', open < 0 ? '−' : '');
+  if (f.used) h += row('Used from Reserve', f.used, 'neg', '− ');
+  h += row('Salary credited', f.salary, 'pos', '+ ');
+  if (f.moneyIn) h += row('Other money in', f.moneyIn, 'pos', '+ ');
+  h += row('Spent', f.spent, '', '− ');
+  if (f.saved) h += row('Saved &amp; invested', f.saved, '', '− ');
+  if (f.adj) h += row('Bank match', f.adj, f.adj < 0 ? 'neg' : 'pos', f.adj < 0 ? '− ' : '+ ');
+  const end = open + f.net;
+  h += `<div class="pb total"><span>${closed ? 'Reserve at month-end' : future ? 'Reserve if the month ends like this' : 'Bank balance estimate now'}</span><b class="${end < 0 ? 'neg' : ''}">${end < 0 ? '−' : ''}${fmt(Math.abs(end))}</b></div></div>`;
+  if (!closed && !future) {
+    const left = f.toReserve;
+    h += `<p class="quiet small">${left >= 0 ? `${fmt(left)} of this month’s money is still unspent. Whatever is left on the last day moves to Reserve.` : `This month has used ${fmt(-left)} more than came in, so Reserve will shrink unless spending stops.`}</p>`;
+    const avail = reserveNow(), ref = spendBudgetRef(), goal = rules().reserveGoal;
+    if (ref > 0) {
+      const cover = Math.max(0, avail) / ref, w = Math.min(100, cover / goal * 100);
+      h += `<div class="cover"><div class="label">Reserve covers <b>${cover.toFixed(1)} months</b> of spending · goal ${goal} months</div><span class="meter"><i style="width:${w}%"></i></span></div>`;
+    }
+  }
+  const list = [...moves.filter(m => m.month === k), ...txns.filter(x => x.month === k && x.fromReserve)].sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.at || 0) - (a.at || 0));
+  if (list.length) {
+    h += '<ul class="mvlist">' + list.map(m => {
+      const d = m.date ? new Date(m.date + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '';
+      const what = m.kind === 'in' ? `${esc(m.source || 'Money in')}${m.note ? ' · ' + esc(m.note) : ''}`
+        : m.kind === 'adjust' ? `Bank match: ${m.dir === 'in' ? 'other money in' : 'unlogged spends'}${m.note ? ' · ' + esc(m.note) : ''}`
+        : m.kind === 'prepay' ? `Loan prepaid from Reserve: ${esc(m.loanName || '')}${m.reason ? ' · ' + esc(m.reason) : ''}`
+        : `From Reserve → ${esc(m.envelopeName || '')}${m.note ? ' · ' + esc(m.note) : ''}`;
+      const plus = m.kind === 'in' || (m.kind === 'adjust' && m.dir === 'in');
+      const canDel = m.kind && m.by === me.uid;
+      return `<li><span class="w"><b>${what}</b><small>${d}${partnerIds().length ? ' · ' + esc(whoName(m.by)) : ''}</small></span><span class="a ${plus ? 'pos' : ''}">${plus ? '+' : '−'}${fmt(m.amount)}</span>${canDel ? `<button class="del" data-act="mv-del" data-id="${esc(m.id)}">${armed === m.id ? 'Sure?' : 'Delete'}</button>` : ''}</li>`;
+    }).join('') + '</ul>';
+  }
+  if (!future) h += `<div class="row"><button class="btn small" data-act="money-in">+ Money in</button><button class="btn small" data-act="bank">${hasBankMatch() ? 'Match with bank' : 'Set bank balance'}</button>${k === THIS ? '<button class="btn small" data-act="use-reserve">Use Reserve</button>' : ''}</div>`;
+  return h + '</section>';
+}
+
+/* money in */
+function openMoneyIn() {
+  const k = cur > THIS ? THIS : cur, N = daysIn(k), t = todayISO(), d = $('#in-date');
+  d.min = k + '-01'; d.max = k + '-' + pad(N); d.value = t.startsWith(k) ? t : k + '-' + pad(N);
+  $('#in-amount').value = ''; $('#in-note').value = ''; msg($('#in-err'), '');
+  openSheet('inSheet'); setTimeout(() => $('#in-amount').focus(), 60);
+}
+$('#in-save').addEventListener('click', () => {
+  const amt = Math.round((+$('#in-amount').value || 0) * 100) / 100, date = $('#in-date').value;
+  if (!(amt > 0)) return msg($('#in-err'), 'Enter the amount.');
+  if (!date) return msg($('#in-err'), 'Pick the date.');
+  setDoc(doc(collection(fs, 'households', hid, 'txns')), { kind: 'in', month: date.slice(0, 7), date, amount: amt, source: $('#in-source').value, note: $('#in-note').value.trim(), by: me.uid, at: Date.now() })
+    .catch(x => { console.error(x); toast('Could not save. Try again.'); });
+  closeSheets(); toast(`${fmt(amt)} added as money in`);
+});
+
+/* bank match */
+function openBank() {
+  const first = !hasBankMatch();
+  $('#bank-title').textContent = first ? 'Set your bank balance' : 'Match with bank';
+  $('#bank-lead').textContent = first
+    ? 'Enter today’s balance across the account(s) your salary comes into and you spend from. SpendWise starts Reserve from this, then keeps it up to date from your logged spends.'
+    : `SpendWise estimates your balance at ${fmt(bankEstimate(THIS))} from what’s logged. Enter the real balance and the difference is recorded, so Reserve matches your bank.`;
+  $('#bank-bal').value = ''; $('#bank-note').value = ''; $('#bank-prev').hidden = true; msg($('#bank-err'), '');
+  openSheet('bankSheet'); setTimeout(() => $('#bank-bal').focus(), 60);
+}
+function bankDiff() { const v = $('#bank-bal').value; return v === '' ? null : Math.round(+v - bankEstimate(THIS)); }
+$('#bank-bal').addEventListener('input', () => {
+  const d = bankDiff(), p = $('#bank-prev'), first = !hasBankMatch();
+  if (d == null) { p.hidden = true; return; }
+  p.hidden = false;
+  p.textContent = d === 0 ? 'That matches SpendWise exactly.'
+    : first ? `Reserve will start from ${fmt(+$('#bank-bal').value)}.`
+    : d < 0 ? `${fmt(-d)} less than logged. It will be recorded as unlogged spends this month.`
+    : `${fmt(d)} more than logged. It will be recorded as other money in this month.`;
+});
+$('#bank-save').addEventListener('click', () => {
+  const d = bankDiff();
+  if (d == null || isNaN(d)) return msg($('#bank-err'), 'Enter your bank balance.');
+  if (d === 0) { closeSheets(); toast('Your bank balance matches SpendWise'); return; }
+  const first = !hasBankMatch();
+  setDoc(doc(collection(fs, 'households', hid, 'txns')), {
+    kind: 'adjust', month: THIS, date: todayISO(), amount: Math.abs(d), dir: d > 0 ? 'in' : 'out', balance: Math.round(+$('#bank-bal').value),
+    estimate: Math.round(bankEstimate(THIS)), start: first, note: $('#bank-note').value.trim() || (first ? 'Starting balance' : ''), by: me.uid, at: Date.now(),
+  }).catch(x => { console.error(x); toast('Could not save. Try again.'); });
+  closeSheets(); toast(first ? 'Bank balance set. Reserve now follows it.' : 'Matched with your bank');
+});
+
+/* use Reserve: invest, spend, or prepay a loan; needs the partner's approval in a shared budget */
+let useMode = 'invest';
+const loanList = () => Object.entries((household && household.loans) || {}).filter(([, L]) => L && +L.outstanding > 0).map(([id, L]) => ({ id, ...L }));
+function openUse() {
+  if (!months[THIS]) { toast('Set up this month’s envelopes first.'); return; }
+  const s = stats(THIS);
+  $('#use-fund').innerHTML = s.saveEnv.map(e => `<option value="${esc(e.id)}">${esc(e.name)}</option>`).join('') + '<option value="__new">New investment…</option>';
+  $('#use-env').innerHTML = s.spendEnv.map(e => `<option value="${esc(e.id)}">${esc(e.name)}</option>`).join('');
+  const loans = loanList();
+  $('#use-loan').innerHTML = loans.map(L => `<option value="${esc(L.id)}">${esc(L.name)} · ${fmt(loanOutstanding(L.id, THIS))} left</option>`).join('');
+  $('#use-amount').value = ''; $('#use-note').value = ''; $('#use-reason').value = ''; $('#use-fund-new').value = '';
+  msg($('#use-err'), ''); setUseMode('invest'); openSheet('useSheet');
+}
+function setUseMode(m) {
+  useMode = m;
+  document.querySelectorAll('[data-use]').forEach(b => b.classList.toggle('on', b.dataset.use === m));
+  const shared = partnerIds().length > 0, avail = reserveNow();
+  $('#use-avail').textContent = `Reserve available: ${fmt(Math.max(0, avail))}${avail < 0 ? ' (Reserve is below zero)' : ''}`;
+  $('#f-use-fund').hidden = m !== 'invest'; $('#f-use-env').hidden = m !== 'spend'; $('#f-use-loan').hidden = m !== 'prepay';
+  $('#f-use-note').hidden = m === 'prepay';
+  $('#use-fund-new').hidden = !(m === 'invest' && $('#use-fund').value === '__new');
+  const who = shared ? `${partnerLabel()} approves it first.` : '';
+  $('#use-lead').textContent = m === 'invest' ? `Moves money from Reserve into a savings or investment envelope, such as gold, an FD or a mutual fund. It isn’t counted as spending. ${who}`
+    : m === 'spend' ? `For a big one-off cost. It’s logged in the envelope you pick, marked “From Reserve”, and doesn’t use the envelope’s monthly limit. ${shared ? who : 'It uses one emergency override.'}`
+    : `Pays down a loan early. The loan’s outstanding amount drops by the same amount. ${who}`;
+  if (m === 'prepay' && !loanList().length) $('#use-lead').textContent = 'No loans set up yet. Add the amount you still owe in “Savings, investments & loans” first.';
+  $('#use-reason-l').textContent = shared ? `Reason (${partnerLabel()} sees this)` : 'Reason';
+}
+document.querySelectorAll('[data-use]').forEach(b => b.addEventListener('click', () => setUseMode(b.dataset.use)));
+$('#use-fund').addEventListener('change', () => setUseMode('invest'));
+// Turns an approved (or solo) Reserve use into entries.
+function applyReserveUse(batch, c, reason, by) {
+  const now = Date.now(), date = todayISO(), month = THIS;
+  if (c.use === 'prepay') {
+    batch.set(doc(collection(fs, 'households', hid, 'txns')), { kind: 'prepay', month, date, amount: c.amount, loanId: c.loanId, loanName: c.loanName, reason, by, at: now });
+    return;
+  }
+  if (c.use === 'invest') {
+    const plan = months[month];
+    if (plan && !plan.envelopes.some(e => e.id === c.envId)) // a new investment becomes a savings envelope with no monthly target
+      batch.set(doc(fs, 'households', hid, 'months', month), { ...plan, envelopes: [...plan.envelopes, { id: c.envId, name: c.envName, limit: 0, type: 'save' }], updatedAt: now, by: me.uid });
+  }
+  batch.set(doc(collection(fs, 'households', hid, 'txns')), {
+    month, date, amount: c.amount, envelopeId: c.envId, envelopeName: c.envName, note: c.note || (c.use === 'invest' ? 'Invested from Reserve' : 'Paid from Reserve'),
+    fromReserve: true, reserveUse: c.use, reason, by, at: now, ...(c.solo && c.use === 'spend' ? { override: true, overrideReason: reason } : {}),
+  });
+}
+$('#use-save').addEventListener('click', () => {
+  const fail = t => msg($('#use-err'), t);
+  const amt = Math.round(+$('#use-amount').value || 0), reason = $('#use-reason').value.trim(), avail = reserveNow(), shared = partnerIds().length > 0;
+  if (!(amt > 0)) return fail('Enter the amount.');
+  if (amt > avail) return fail(`Reserve has only ${fmt(Math.max(0, avail))} available.`);
+  if (!reason) return fail('Add a reason.');
+  const c = { kind: 'reserve', use: useMode, amount: amt, note: $('#use-note').value.trim() };
+  if (useMode === 'invest') {
+    const v = $('#use-fund').value;
+    if (v === '__new') { const n = $('#use-fund-new').value.trim(); if (!n) return fail('Name the new investment.'); const ex = stats(THIS).env.find(e => e.name.trim().toLowerCase() === n.toLowerCase()); c.envId = ex ? ex.id : uid(); c.envName = ex ? ex.name : n; c.isNew = !ex; }
+    else { const e = stats(THIS).env.find(x => x.id === v); if (!e) return fail('Pick where to invest.'); c.envId = e.id; c.envName = e.name; }
+  } else if (useMode === 'spend') {
+    const e = stats(THIS).env.find(x => x.id === $('#use-env').value); if (!e) return fail('Pick the envelope.');
+    c.envId = e.id; c.envName = e.name;
+    if (!shared && !overridesLeft(THIS)) return fail('No emergency overrides are left this month, so Reserve can’t be spent until next month.');
+  } else {
+    const L = loanList().find(x => x.id === $('#use-loan').value); if (!L) return fail('Set up the loan first.');
+    c.loanId = L.id; c.loanName = L.name;
+  }
+  const batch = writeBatch(fs);
+  if (shared) batch.set(doc(collection(fs, 'households', hid, 'requests')), { month: THIS, changes: [c], reason, status: 'pending', requestedBy: me.uid, requestedAt: Date.now() });
+  else applyReserveUse(batch, { ...c, solo: true }, reason, me.uid);
+  batch.commit().catch(x => { console.error(x); toast('Could not save. Try again.'); });
+  closeSheets();
+  toast(shared ? `Waiting for ${partnerLabel()} to approve using ${fmt(amt)} from Reserve` : `${fmt(amt)} used from Reserve`);
+});
+const reserveUseText = c => c.use === 'invest' ? `Invest ${fmt(c.amount)} from Reserve in ${c.envName}${c.isNew ? ' (new)' : ''}`
+  : c.use === 'spend' ? `Spend ${fmt(c.amount)} from Reserve on ${c.envName}${c.note ? ' (' + c.note + ')' : ''}`
+  : `Prepay ${fmt(c.amount)} of ${c.loanName} from Reserve`;
+
+/* ---------- month-end review: plan next month from what was really spent ---------- */
+// Each spend is judged by its own description and payee first (the same keyword engine as the bank
+// statement analysis, plus the user's payee labels). The envelope it was logged in is only a fallback.
+const NAME_HINTS = [
+  ['groceries', /grocer|vegetable|milk|kirana|provision|supermarket|fruit/i], ['eating', /eat|food|restaurant|dining|swiggy|zomato|snack|cafe/i],
+  ['health', /medic|doctor|hospital|pharma|health|clinic/i], ['transport', /fuel|petrol|transport|commute|cab|auto|vehicle|metro|bus/i],
+  ['bills', /bill|utilit|electric|internet|broadband|mobile|recharge|water|gas/i], ['shopping', /shop|cloth|dress|amazon|flipkart/i],
+  ['household', /household|home|house|maid|cleaning|repair/i], ['rent', /rent|maintenance/i], ['emi', /loan|\bemi\b/i],
+  ['personal', /salon|personal|groom|beauty|gym/i], ['subs', /subscri|\bott\b|netflix|entertain|movie/i], ['education', /school|fees|tuition|education|course/i],
+  ['insurance', /insur/i], ['travel', /trip|travel|holiday|vacation|flight|train/i], ['jewellery', /jewel|gold/i], ['taxes', /\btax\b|gst|challan/i],
+  ['cash', /cash|atm/i], ['misc', /misc|other|sundry/i],
+];
+const FIXED_NAME_RE = /rent|\bemi\b|loan|chit|maintenance|insurance|\bsip\b|fees|school/i;
+const roundUp = (v, step = 500) => Math.ceil(v / step) * step;
+function envCat(mod, name) { const h = NAME_HINTS.find(([, re]) => re.test(name)); if (h) return h[0]; const c = mod.categorise({ desc: name.toUpperCase() }); return c === 'people' ? 'misc' : c; }
+function realCat(mod, x, learned) {
+  const desc = [x.note, x.payeeName].filter(Boolean).join(' ').trim(); if (!desc) return null;
+  const pk = (x.payeeName || '').trim().toUpperCase(); if (pk && learned[pk] && learned[pk] !== 'misc') return learned[pk];
+  const c = mod.categorise({ desc: desc.toUpperCase() }, learned);
+  if (c !== 'misc' && c !== 'people') return c;
+  const h = NAME_HINTS.find(([k, re]) => k !== 'misc' && re.test(desc)); return h ? h[0] : null;
+}
+// One month, re-sorted by real category: per envelope (by lower-case name) what really belonged there.
+function realByEnvelope(mod, k, learned) {
+  const st = stats(k), env = st.spendEnv, catOf = new Map(env.map(e => [e.id, envCat(mod, e.name)]));
+  const homeOf = cat => env.find(e => catOf.get(e.id) === cat);
+  const real = {}, misfiled = [], unhomed = {}, unclear = [];
+  for (const x of st.tb) {
+    const logged = env.find(e => e.id === x.envelopeId); if (!logged) continue; // savings, removed envelopes
+    const rc = realCat(mod, x, learned), home = rc ? homeOf(rc) : null;
+    let target = logged;
+    if (rc && home && home.id !== logged.id && catOf.get(logged.id) !== rc) { target = home; misfiled.push({ x, from: logged, to: home }); }
+    else if (rc && !home && rc !== catOf.get(logged.id) && !['misc', 'people', 'cash'].includes(rc)) { (unhomed[rc] = unhomed[rc] || []).push(x); }
+    else if (!rc && catOf.get(logged.id) === 'misc') unclear.push(x);
+    const n = target.name.trim().toLowerCase(); real[n] = (real[n] || 0) + x.amount;
+  }
+  return { st, real, misfiled, unhomed, unclear, catOf };
+}
+// When an envelope's (logged) spending first went past its limit, as a day of the month.
+function ranOutDay(st, e) { let c = 0; for (const x of [...st.tb].filter(x => x.envelopeId === e.id).sort((a, b) => a.date.localeCompare(b.date))) { c += x.amount; if (c > (+e.limit || 0)) return +x.date.slice(8, 10); } return null; }
+
+let review = null;
+async function openReview(k) {
+  const R = months[k] ? k : prevPlanKey(k);
+  if (!R) { toast('Set up a month first.'); return; }
+  closeSheets(); $('#rv-body').innerHTML = '<p class="quiet">Reading your spends…</p>'; openSheet('reviewSheet');
+  const mod = await stmtMod(), learned = loadLearned(), next = shiftKey(R, 1);
+  const hist = Object.keys(months).filter(x => x <= R).sort().slice(-3).map(x => ({ k: x, ...realByEnvelope(mod, x, learned) }));
+  const main = hist[hist.length - 1], st = main.st, f = flow(R);
+  // Repeated descriptions with no envelope of their own (e.g. "Diapers" 3 times in Misc) become a suggested envelope,
+  // and their amount comes out of the envelope they were logged in, so nothing is budgeted twice.
+  const wordKey = x => (x.note || x.payeeName || '').trim().toLowerCase().split(/\s+/).slice(0, 2).join(' ');
+  const words = {};
+  for (const x of main.unclear) { const w = wordKey(x); if (w.length > 2) (words[w] = words[w] || []).push(x); }
+  const repeated = Object.entries(words).filter(([w, list]) => list.length >= 3 && !st.env.some(e => e.name.trim().toLowerCase() === w));
+  for (const h of hist) for (const [w] of repeated) for (const x of h.unclear.filter(x => wordKey(x) === w)) {
+    const e = h.st.spendEnv.find(v => v.id === x.envelopeId); if (!e) continue; const n = e.name.trim().toLowerCase(); h.real[n] = (h.real[n] || 0) - x.amount;
+  }
+  const rows = st.spendEnv.map(e => {
+    const n = e.name.trim().toLowerCase(), lim = +e.limit || 0, realNow = main.real[n] || 0, logged = st.byEnv[e.id] || 0;
+    const series = hist.map(h => h.real[n]).filter(v => v != null);
+    const vals = hist.filter(h => h.st.spendEnv.some(x => x.name.trim().toLowerCase() === n)).map(h => h.real[n] || 0);
+    const typical = vals.length >= 2 ? [...vals].sort((a, b) => a - b)[Math.floor(vals.length / 2)] : realNow;
+    const base = vals.length >= 2 ? Math.max(typical, vals.reduce((a, v) => a + Math.min(v, typical * 2), 0) / vals.length) : realNow;
+    const ovr = st.tb.filter(x => x.envelopeId === e.id && (x.override || x.breach));
+    const inMis = sumAmt(main.misfiled.filter(m => m.to.id === e.id).map(m => m.x)), outMis = sumAmt(main.misfiled.filter(m => m.from.id === e.id).map(m => m.x));
+    const fixed = FIXED_NAME_RE.test(e.name), catchAll = main.catOf.get(e.id) === 'misc';
+    let sug = lim, why = [];
+    if (fixed) { sug = Math.max(lim, Math.round(realNow)); why.push(realNow > lim ? `Paid ${fmt(realNow)} against ${fmt(lim)}` : 'Fixed payment, kept the same'); }
+    else if (!vals.some(v => v > 0) && !catchAll) { sug = 0; why.push(`Nothing spent in ${vals.length > 1 ? 'the last ' + vals.length + ' months' : label(R, true)}`); }
+    else {
+      const target = catchAll ? Math.max(1000, roundUp(base * 1.05)) : roundUp(base * 1.05); // keep a small catch-all
+      if (Math.abs(target - lim) < Math.max(500, lim * 0.05)) { sug = lim; why.push(`Really spent ${fmt(realNow)} of ${fmt(lim)}: about right`); }
+      else { sug = target; why.push(realNow > lim ? `Really spent ${fmt(realNow)}, ${fmt(realNow - lim)} over` : `Used only ${fmt(realNow)} of ${fmt(lim)}`); }
+      if (vals.length >= 2) why.push(`usual month ${fmt(typical)}`);
+    }
+    if (inMis > 0) why.push(`${fmt(inMis)} of it was logged in other envelopes`);
+    if (outMis > 0) why.push(`${fmt(outMis)} logged here belonged elsewhere`);
+    const moved = repeated.reduce((a, [w, list]) => a + sumAmt(list.filter(x => x.envelopeId === e.id)), 0);
+    if (moved > 0) why.push(`${fmt(moved)} moves to a new envelope below`);
+    if (ovr.length) why.push(`${ovr.length} override${ovr.length > 1 ? 's' : ''}: ${ovr.map(x => x.overrideReason || x.note || '').filter(Boolean).slice(0, 2).join(', ') || 'no reason given'}`);
+    return { id: e.id, name: e.name, lim, logged, realNow, sug, keep: sug > 0 || fixed, why: why.join(' · '), changed: sug !== lim };
+  });
+  // Spends parked in the wrong envelope, grouped "from → to".
+  const groups = {};
+  for (const m of main.misfiled) { const key = m.from.id + '>' + m.to.id; (groups[key] = groups[key] || { from: m.from, to: m.to, list: [] }).list.push(m.x); }
+  const misfiled = Object.values(groups).map(g => ({ ...g, total: sumAmt(g.list), ranOut: ranOutDay(st, g.to) })).sort((a, b) => b.total - a.total);
+  // New envelopes: categories with no home, and repeated descriptions sitting in Misc.
+  const newEnv = [];
+  for (const [cat, list] of Object.entries(main.unhomed)) {
+    const total = sumAmt(list); if (total < 1000 && list.length < 3) continue;
+    const c = mod.ALL_CATS.find(x => x.key === cat); newEnv.push({ name: c ? c.name : cat, limit: roundUp(total * 1.05), why: `${list.length} spend${list.length > 1 ? 's' : ''}, ${fmt(total)} (e.g. ${esc(list[0].note || list[0].payeeName || '')})`, on: true });
+  }
+  for (const [w, list] of repeated) if (!newEnv.some(n => n.name.toLowerCase() === w)) newEnv.push({ name: cap(w), limit: roundUp(sumAmt(list) * 1.05), why: `${list.length} spends in ${label(R, true)}, ${fmt(sumAmt(list))}`, on: true });
+  review = { R, next, rows, misfiled, newEnv, salary: st.salary, saves: st.saveEnv.map(e => ({ id: e.id, name: e.name, limit: +e.limit || 0 })), f };
+  renderReview();
+}
+function renderReview() {
+  const r = review, st = stats(r.R), closed = r.R < THIS;
+  const ovrN = overridesUsed(r.R), totalSug = r.rows.filter(x => x.keep).reduce((a, x) => a + (+x.sug || 0), 0) + r.newEnv.filter(x => x.on).reduce((a, x) => a + (+x.limit || 0), 0);
+  let h = `<h2>${closed ? 'Review of' : 'So far in'} ${label(r.R)}</h2>
+    <div class="stfacts">
+      <div><span class="label">Spent</span><b>${fmt(st.spent)}</b><small>of ${fmt(st.budget)} budgeted</small></div>
+      <div><span class="label">${closed ? 'Moved to Reserve' : 'Unspent so far'}</span><b class="${r.f.toReserve < 0 ? 'neg' : 'pos'}">${fmt(r.f.toReserve)}</b><small>${r.f.toReserve < 0 ? 'more went out than came in' : 'salary and money in, minus spends and savings'}</small></div>
+      <div><span class="label">Emergency overrides</span><b>${ovrN}</b><small>of ${rules().overridesPerMonth} allowed</small></div>
+      <div><span class="label">Envelopes over limit</span><b>${st.spendEnv.filter(e => (st.byEnv[e.id] || 0) > (+e.limit || 0)).length}</b><small>of ${st.spendEnv.length}</small></div>
+    </div>`;
+  if (r.misfiled.length) {
+    h += `<details class="stsec" open><summary>Spends in a different envelope (${r.misfiled.length})</summary><ul class="stlist">${r.misfiled.map(g => `<li><span>${fmt(g.total)} in <b>${esc(g.from.name)}</b> looks like <b>${esc(g.to.name)}</b><small>${g.list.length} spend${g.list.length > 1 ? 's' : ''}: ${esc(g.list.slice(0, 3).map(x => x.note || x.payeeName).join(', '))}${g.ranOut ? ` · ${esc(g.to.name)} ran out on the ${g.ranOut}${[, 'st', 'nd', 'rd'][g.ranOut % 10 > 3 || (g.ranOut > 10 && g.ranOut < 14) ? 0 : g.ranOut % 10] || 'th'}` : ''}</small></span></li>`).join('')}</ul>
+      <p class="quiet small">These are counted where they really belong in the suggestions below.</p></details>`;
+  }
+  h += `<h2>Plan for ${label(r.next)}</h2><p class="quiet" style="margin:0">Based on what each spend was for${Object.keys(months).filter(x => x <= r.R).length > 1 ? ', averaged over recent months' : ''}. Change any amount; untick to leave an envelope out.</p><div class="sugs">`;
+  for (const x of r.rows) h += `<div class="sug${x.keep ? '' : ' off'}"><input type="checkbox" data-rv="row" data-id="${esc(x.id)}" ${x.keep ? 'checked' : ''} aria-label="Keep ${esc(x.name)}">
+      <div style="min-width:0"><b>${esc(x.name)}</b>${x.changed ? `<span class="tag">${x.sug > x.lim ? 'Raise' : 'Lower'}</span>` : ''}</div>
+      <input class="lim" type="number" inputmode="numeric" min="0" step="100" data-rv="lim" data-id="${esc(x.id)}" value="${x.sug}" aria-label="Limit for ${esc(x.name)}">
+      <div class="meta">Was ${fmt(x.lim)} · ${esc(x.why)}</div></div>`;
+  h += '</div>';
+  if (r.newEnv.length) {
+    h += `<h2>New envelopes</h2><div class="sugs">${r.newEnv.map((x, i) => `<div class="sug${x.on ? '' : ' off'}"><input type="checkbox" data-rv="new" data-i="${i}" ${x.on ? 'checked' : ''} aria-label="Add ${esc(x.name)}">
+      <div style="min-width:0"><input class="nm" data-rv="newname" data-i="${i}" value="${esc(x.name)}" maxlength="40" aria-label="Envelope name"><span class="tag">New</span></div>
+      <input class="lim" type="number" inputmode="numeric" min="0" step="100" data-rv="newlim" data-i="${i}" value="${x.limit}" aria-label="Limit">
+      <div class="meta">${x.why}</div></div>`).join('')}</div>`;
+  }
+  if (r.saves.length) h += `<p class="quiet small">Savings envelopes stay as they are: ${r.saves.map(x => `${esc(x.name)} ${fmt(x.limit)}`).join(', ')}.</p>`;
+  h += `<p class="sttotal alloc">Spending ${fmt(totalSug)} · Saving ${fmt(r.saves.reduce((a, x) => a + x.limit, 0))} of salary ${fmt(r.salary)}</p>
+    <div class="sheet-actions"><div class="row"><button class="btn primary" data-rv="use">Use for ${label(r.next, true)}</button><button class="btn ghost" data-close-rv>Close</button></div></div>`;
+  $('#rv-body').innerHTML = h;
+}
+$('#rv-body').addEventListener('input', ev => {
+  const t = ev.target, r = review; if (!r) return;
+  const row = t.dataset.id ? r.rows.find(x => x.id === t.dataset.id) : null, ne = t.dataset.i != null ? r.newEnv[+t.dataset.i] : null;
+  if (t.dataset.rv === 'lim' && row) row.sug = Math.round(+t.value || 0);
+  else if (t.dataset.rv === 'row' && row) { row.keep = t.checked; t.closest('.sug').classList.toggle('off', !t.checked); }
+  else if (t.dataset.rv === 'newlim' && ne) ne.limit = Math.round(+t.value || 0);
+  else if (t.dataset.rv === 'newname' && ne) ne.name = t.value;
+  else if (t.dataset.rv === 'new' && ne) { ne.on = t.checked; t.closest('.sug').classList.toggle('off', !t.checked); }
+});
+$('#rv-body').addEventListener('click', ev => {
+  if (ev.target.closest('[data-close-rv]')) { closeSheets(); return; }
+  if (!ev.target.closest('[data-rv="use"]')) return;
+  const r = review; closeSheets(); cur = r.next; render();
+  // Same envelope ids as before, so savings totals and history carry on.
+  openPlan(months[r.next] ? 'edit' : 'copy', r.R);
+  const byId = new Map(r.rows.map(x => [x.id, x]));
+  planDraft.envelopes = planDraft.envelopes.flatMap(e => {
+    const x = byId.get(e.id) || r.rows.find(y => y.name.trim().toLowerCase() === String(e.name).trim().toLowerCase());
+    if (!x) return [e];
+    return x.keep ? [{ ...e, limit: x.sug }] : [];
+  });
+  for (const x of r.newEnv.filter(x => x.on && x.name.trim())) if (!planDraft.envelopes.some(e => String(e.name).trim().toLowerCase() === x.name.trim().toLowerCase())) planDraft.envelopes.push({ id: uid(), name: x.name.trim(), limit: x.limit, type: 'spend' });
+  if (!+$('#plan-salary').value && r.salary) $('#plan-salary').value = r.salary;
+  renderPlanRows(); toast('Check the amounts and tap Save');
+});
+
+/* ---------- download transactions (Excel / PDF), made on this phone ---------- */
+const loadScript = src => new Promise((ok, bad) => { if (document.querySelector(`script[src="${src}"]`)) return ok(); const t = document.createElement('script'); t.src = src; t.onload = ok; t.onerror = () => bad(new Error('Could not load ' + src)); document.head.appendChild(t); });
+function openExport() {
+  const keys = allKeys(); if (!keys.length) { toast('Nothing logged yet.'); return; }
+  const opts = keys.map(k => `<option value="${k}">${label(k, true)}</option>`).join('');
+  $('#ex-from').innerHTML = opts; $('#ex-to').innerHTML = opts;
+  $('#ex-from').value = keys[0]; $('#ex-to').value = keys[keys.length - 1];
+  msg($('#ex-err'), ''); exportCount(); openSheet('exportSheet');
+}
+function exportRange() { let a = $('#ex-from').value, b = $('#ex-to').value; if (a > b) [a, b] = [b, a]; return [a, b]; }
+function exportCount() { const [a, b] = exportRange(); const n = txns.filter(x => x.month >= a && x.month <= b).length + moves.filter(x => x.month >= a && x.month <= b).length; $('#ex-count').textContent = `${n} entr${n === 1 ? 'y' : 'ies'} from ${label(a)} to ${label(b)}.`; }
+$('#ex-from').addEventListener('change', exportCount); $('#ex-to').addEventListener('change', exportCount);
+// Real names in files that may be shared (not "you").
+const who = u => (u && household && household.memberNames && household.memberNames[u]) || (u === (me && me.uid) ? myName() : '') || '';
+const envNameOf = x => { const pl = months[x.month]; const e = pl && pl.envelopes.find(v => v.id === x.envelopeId); return (e && e.name) || x.envelopeName || ''; };
+function exportData(a, b) {
+  const inRange = x => x.month >= a && x.month <= b;
+  const keys = allKeys().filter(k => k >= a && k <= b);
+  const summary = keys.map(k => { const st = stats(k), f = flow(k); return {
+    'Month': label(k, true), 'Salary': st.salary, 'Other money in': f.moneyIn, 'Spending budget': st.budget, 'Spent': st.spent,
+    'Savings target': st.saveTarget, 'Saved & invested': st.saved, 'Used from Reserve': f.used, 'Bank match': f.adj,
+    'Left over (to Reserve)': f.toReserve, 'Reserve at month-end': Math.round(reserveOpening(k) + f.net), 'Emergency overrides': overridesUsed(k) }; });
+  const tx = txns.filter(inRange).sort((p, q) => p.date.localeCompare(q.date) || (p.at || 0) - (q.at || 0)).map(x => {
+    const pl = months[x.month], e = pl && pl.envelopes.find(v => v.id === x.envelopeId);
+    return { 'Date': x.date, 'Month': label(x.month, true), 'Type': x.fromReserve ? (x.reserveUse === 'invest' ? 'Invested from Reserve' : 'Spent from Reserve') : isSave(e || { name: x.envelopeName || '' }) ? 'Saving' : 'Spend',
+      'Envelope': envNameOf(x), 'Amount': x.amount, 'Description': x.note || '', 'Payee': x.payeeName || '', 'Logged by': who(x.by), 'Paid via': x.via === 'upi' ? 'UPI' : '',
+      'Emergency override': x.override ? 'Yes' : '', 'Limit broken': x.breach ? 'Yes' : '', 'Reason': x.overrideReason || x.reason || '', 'Edited': x.editedAt ? 'Yes' : '' };
+  });
+  const mv = moves.filter(inRange).sort((p, q) => (p.date || '').localeCompare(q.date || '')).map(m => ({
+    'Date': m.date, 'Month': label(m.month, true), 'Type': m.kind === 'in' ? 'Money in' : m.kind === 'adjust' ? (m.start ? 'Starting bank balance' : 'Bank match') : 'Loan prepaid from Reserve',
+    'Amount': m.kind === 'adjust' && m.dir !== 'in' ? -m.amount : m.amount, 'Details': m.kind === 'in' ? [m.source, m.note].filter(Boolean).join(' · ') : m.kind === 'adjust' ? `${m.dir === 'in' ? 'Other money in' : 'Unlogged spends'}; bank showed ${fmt(m.balance)}, SpendWise estimated ${fmt(m.estimate)}${m.note ? ' · ' + m.note : ''}` : `${m.loanName || ''}${m.reason ? ' · ' + m.reason : ''}`,
+    'By': who(m.by) }));
+  const lim = []; for (const k of keys) for (const o of (months[k] && months[k].limitOverrides) || []) lim.push({ 'Month': label(k, true), 'Spending budget from': o.from, 'To': o.to, 'Reason': o.reason || '', 'By': who(o.by) });
+  const appr = requests.filter(r => r.month >= a && r.month <= b).sort((p, q) => (p.requestedAt || 0) - (q.requestedAt || 0)).map(r => ({
+    'Asked on': r.requestedAt ? new Date(r.requestedAt).toISOString().slice(0, 10) : '', 'Month': label(r.month, true), 'Asked by': who(r.requestedBy),
+    'Change': r.changes.map(c => c.kind === 'reserve' ? reserveUseText(c) : c.kind === 'txn' ? `${c.action === 'delete' ? 'Delete' : 'Edit'} a ${fmt((c.before || {}).amount || 0)} entry in ${(c.before || {}).envelopeName || ''}` : c.kind === 'rule' ? `${c.name}: ${fmtRule(c, c.from)} → ${fmtRule(c, c.to)}` : c.isNew ? `New envelope ${c.name}: ${fmt(c.to)}` : `${c.name}: ${fmt(c.from)} → ${fmt(c.to)}`).join('; '),
+    'Reason': r.reason || '', 'Status': cap(r.status), 'Decided by': who(r.decidedBy), 'Decided on': r.decidedAt ? new Date(r.decidedAt).toISOString().slice(0, 10) : '' }));
+  return { summary, tx, mv, lim, appr };
+}
+async function saveFile(name, blob) {
+  // Share sheet on phones that support sharing files (handy on iPhone), otherwise a normal download.
+  try { const file = new File([blob], name, { type: blob.type }); if (navigator.canShare && navigator.canShare({ files: [file] }) && /Android|iPhone|iPad/i.test(navigator.userAgent)) { await navigator.share({ files: [file], title: name }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
+  const url = URL.createObjectURL(blob), aEl = document.createElement('a'); aEl.href = url; aEl.download = name; document.body.appendChild(aEl); aEl.click(); aEl.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+const fileBase = (a, b) => `SpendWise ${a === b ? a : a + ' to ' + b}`;
+$('#ex-xlsx').addEventListener('click', async () => {
+  const [a, b] = exportRange(), btn = $('#ex-xlsx'); btn.disabled = true;
+  try {
+    await loadScript('vendor/xlsx.full.min.js'); const X = window.XLSX, d = exportData(a, b), wb = X.utils.book_new();
+    const add = (rows, name, empty) => X.utils.book_append_sheet(wb, X.utils.json_to_sheet(rows.length ? rows : [{ '': empty }]), name);
+    add(d.summary, 'Monthly summary', 'No months'); add(d.tx, 'Spends & savings', 'Nothing logged'); add(d.mv, 'Money in & bank', 'None');
+    add(d.lim, 'Limit raises (overrides)', 'None'); add(d.appr, 'Approvals', 'None');
+    const out = X.write(wb, { bookType: 'xlsx', type: 'array' });
+    await saveFile(fileBase(a, b) + '.xlsx', new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+  } catch (e) { console.error(e); msg($('#ex-err'), 'Could not make the Excel file. Try again.'); }
+  finally { btn.disabled = false; }
+});
+$('#ex-pdf').addEventListener('click', async () => {
+  const [a, b] = exportRange(), btn = $('#ex-pdf'); btn.disabled = true;
+  try {
+    await loadScript('vendor/jspdf.umd.min.js'); await loadScript('vendor/jspdf.plugin.autotable.min.js');
+    const { jsPDF } = window.jspdf, d = exportData(a, b), pdf = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+    // The PDF's built-in font has no ₹ sign, so amounts are written as "Rs".
+    const rs = v => (v < 0 ? '-' : '') + 'Rs ' + Math.round(Math.abs(+v || 0)).toLocaleString('en-IN');
+    const table = (title, rows, money) => {
+      if (!rows.length) return;
+      let y = (pdf.lastAutoTable ? pdf.lastAutoTable.finalY : 70) + 28; if (y > 520) { pdf.addPage(); y = 50; }
+      pdf.setFontSize(12); pdf.setTextColor(29, 35, 64); pdf.text(title, 40, y);
+      const head = Object.keys(rows[0]);
+      pdf.autoTable({ startY: y + 8, head: [head], body: rows.map(r => head.map(k => money.includes(k) ? rs(r[k]) : String(r[k] ?? ''))), styles: { fontSize: 7.5, cellPadding: 3, overflow: 'linebreak' }, headStyles: { fillColor: [31, 111, 224] }, margin: { left: 40, right: 40 } });
+    };
+    pdf.setFontSize(18); pdf.setTextColor(29, 35, 64); pdf.text('SpendWise India: transactions', 40, 46);
+    pdf.setFontSize(9); pdf.setTextColor(107, 111, 134);
+    pdf.text(`${label(a)}${a === b ? '' : ' to ' + label(b)} · ${Object.values((household && household.memberNames) || {}).join(', ')} · made ${new Date().toLocaleDateString('en-IN')}`, 40, 62);
+    table('Monthly summary', d.summary, ['Salary', 'Other money in', 'Spending budget', 'Spent', 'Savings target', 'Saved & invested', 'Used from Reserve', 'Bank match', 'Left over (to Reserve)', 'Reserve at month-end']);
+    table('Spends & savings', d.tx.map(({ Month, Edited, ...r }) => r), ['Amount']);
+    table('Money in & bank', d.mv.map(({ Month, ...r }) => r), ['Amount']);
+    table('Limit raises (emergency overrides)', d.lim, ['Spending budget from', 'To']);
+    table('Approvals', d.appr, []);
+    const n = pdf.getNumberOfPages(); for (let i = 1; i <= n; i++) { pdf.setPage(i); pdf.setFontSize(8); pdf.setTextColor(150); pdf.text(`Page ${i} of ${n}`, pdf.internal.pageSize.getWidth() - 90, pdf.internal.pageSize.getHeight() - 20); }
+    await saveFile(fileBase(a, b) + '.pdf', pdf.output('blob'));
+  } catch (e) { console.error(e); msg($('#ex-err'), 'Could not make the PDF. Try again.'); }
+  finally { btn.disabled = false; }
+});
+$('#acctExport').addEventListener('click', () => { closeSheets(); openExport(); });
+
 /* ---------- events ---------- */
+$('#main').addEventListener('change', ev => {
+  const t = ev.target.closest('[data-taxtag]'); if (!t) return;
+  updateDoc(hhRef(), { ['taxTags.' + t.dataset.taxtag.replace(/[.#$/[\]~*]/g, '_')]: t.value }).catch(() => toast('Could not save. Try again.'));
+});
 $('#main').addEventListener('click', ev => {
   const b = ev.target.closest('[data-act]'); if (!b) return; const a = b.dataset.act;
   if (a === 'addto') openAdd(b.dataset.env);
@@ -1448,6 +2046,17 @@ $('#main').addEventListener('click', ev => {
   else if (a === 'edit') openPlan('edit');
   else if (a === 'funds') openFunds();
   else if (a === 'stmt') openStmt();
+  else if (a === 'money-in') openMoneyIn();
+  else if (a === 'review') openReview(months[cur] ? cur : shiftKey(cur, -1));
+  else if (a === 'bank') openBank();
+  else if (a === 'use-reserve') openUse();
+  else if (a === 'mv-del') {
+    const id = b.dataset.id;
+    if (armed !== id) { armed = id; clearTimeout(armTimer); armTimer = setTimeout(() => { armed = null; render(); }, 3500); render(); return; }
+    armed = null; clearTimeout(armTimer);
+    deleteDoc(doc(fs, 'households', hid, 'txns', id)).catch(() => toast('Could not delete. Try again.'));
+    toast('Deleted');
+  }
   else if (a === 'edit-tx') openEdit(b.dataset.id);
   else if (a === 'filter') { filterEnv = b.dataset.env; render(); }
   else if (a === 'rq-approve') decideRequest(b.dataset.id, true);

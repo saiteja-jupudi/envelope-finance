@@ -44,3 +44,16 @@ Payee categories the user picks are remembered in localStorage on that phone onl
 Fixed monthly payments (same amount around the same date, 5+ months) become their own envelopes: rent, maintenance,
 loan EMIs, chits, gold schemes, SIPs. A chit paid to a different account in some months (or to a new account every month)
 is still matched by amount and date. The user can correct each one's kind; the choice is remembered on that phone.
+
+## Reserve, month-end review, downloads (Nov 2026)
+
+- **Reserve**: each month, salary + money in − spends − savings ± bank matches. What's left carries into Reserve.
+  "Set bank balance" anchors it to the real balance (counted from the first month); later "Match with bank" records the difference.
+  Using Reserve (invest / spend / prepay a loan) needs the partner's approval; solo users give a reason, and spending also uses an override.
+  Spends paid from Reserve are marked `fromReserve` and don't count against the envelope's monthly limit.
+  Money in, bank matches and loan prepayments are stored in `txns` with a `kind` field and kept apart from envelope spends.
+- **Month-end review**: re-sorts each spend by its description and payee (statement.js keyword engine), flags spends logged in the
+  wrong envelope, and suggests next month's limits and new envelopes; one tap fills the envelope editor.
+- **Downloads**: Excel (SheetJS) and PDF (jsPDF + autotable, in `vendor/`), made on the phone.
+- **Net worth** (Reserve + savings at amount invested − loans owed), **tax tracker** (Income-tax Act 2025: Sections 123, 124(3), 126;
+  old regime only), **streaks and badges**.

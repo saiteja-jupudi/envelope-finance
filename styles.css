@@ -459,3 +459,39 @@ td,th{font-family:var(--f-body)}
 .brand>.avatar{grid-area:me;justify-self:end}
 .brand-r{grid-area:tabs}
 @media (min-width:640px){.brand{grid-template-columns:minmax(0,1fr) auto auto;grid-template-areas:"name tabs me"}}
+
+/* ---------- Reserve, net worth, tax, badges ---------- */
+.reserve{display:flex;flex-direction:column;gap:12px}
+.passbook{display:flex;flex-direction:column}
+.pb{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:7px 0;border-bottom:1px dashed var(--line);font-size:.92rem}
+.pb span{color:var(--muted);min-width:0}
+.pb b{font-weight:800;white-space:nowrap}
+.pb.total{border-bottom:0;padding-top:10px}
+.pb.total span{color:var(--ink);font-weight:800}
+.pb.total b{font-size:1.25rem}
+.quiet.small,.small{font-size:.82rem;margin:0}
+.cover{display:flex;flex-direction:column;gap:6px}
+.cover .label b{color:var(--ink)}
+.cover .meter,.taxrow .meter{display:block;height:8px;border-radius:4px;background:var(--accent-soft);overflow:hidden}
+.cover .meter i,.taxrow .meter i{display:block;height:100%;background:var(--green);border-radius:4px}
+.mvlist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.mvlist li{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.mvlist li:last-child{border-bottom:0}
+.mvlist .w{min-width:0}
+.mvlist .w b{display:block;font-weight:700;font-size:.9rem;overflow-wrap:anywhere}
+.mvlist .w small{color:var(--muted);font-size:.78rem}
+.mvlist .a{font-weight:800}
+.mvlist select{max-width:11rem;font-size:.82rem;padding:4px 6px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+.nwbig{font-size:2rem;font-weight:800;margin:-2px 0 6px}
+.taxrow{display:flex;flex-direction:column;gap:5px;margin-bottom:12px}
+.taxrow small{color:var(--muted);font-size:.8rem}
+.badges{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}
+.badge{border:1px dashed var(--line);border-radius:14px;padding:10px;display:flex;flex-direction:column;gap:2px;opacity:.6}
+.badge b{font-weight:800;font-size:.9rem}
+.badge small{color:var(--muted);font-size:.76rem;line-height:1.3}
+.badge.got{opacity:1;border-style:solid;border-color:color-mix(in srgb,var(--green) 50%,var(--card));background:color-mix(in srgb,var(--green) 10%,var(--card))}
+.streaks{margin-top:-8px}
+.streaks .chip{cursor:default}
+.useseg{align-self:flex-start;flex-wrap:wrap}
+.useseg button{padding:8px 12px}
+.reserve .row .btn.small,.reserve .row{flex-wrap:wrap}

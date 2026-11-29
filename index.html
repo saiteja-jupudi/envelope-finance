@@ -200,6 +200,79 @@
   </div>
 </section>
 
+<section id="inSheet" class="sheet" hidden aria-label="Money in">
+  <div class="sheet-in">
+    <div class="grab"></div>
+    <h2>Money in</h2>
+    <p class="quiet">Money that came into your account besides the salary, such as a partner’s salary, rent received, a bonus, interest or a refund. It keeps Reserve and your bank balance accurate.</p>
+    <div class="field"><label for="in-amount">Amount (₹)</label><input id="in-amount" class="amount" type="number" inputmode="decimal" min="0" step="1" placeholder="0"></div>
+    <div class="field"><label for="in-source">What is it?</label>
+      <select id="in-source"><option>Partner’s salary</option><option>Bonus</option><option>Rent received</option><option>Interest</option><option>Refund</option><option>Gift</option><option>Other</option></select></div>
+    <div class="field"><label for="in-date">Date</label><input id="in-date" type="date"></div>
+    <div class="field"><label for="in-note">Note (optional)</label><input id="in-note" type="text" maxlength="80" placeholder="e.g. Diwali bonus"></div>
+    <p id="in-err" class="err" hidden></p>
+    <div class="row"><button id="in-save" class="btn primary">Add money in</button><button class="btn ghost" data-close>Cancel</button></div>
+  </div>
+</section>
+
+<section id="bankSheet" class="sheet" hidden aria-label="Match with bank">
+  <div class="sheet-in">
+    <div class="grab"></div>
+    <h2 id="bank-title">Match with bank</h2>
+    <p class="quiet" id="bank-lead"></p>
+    <div class="field"><label for="bank-bal">Your bank balance right now (₹)</label><input id="bank-bal" class="amount" type="number" inputmode="decimal" step="1" placeholder="0"></div>
+    <p class="note" id="bank-prev" hidden></p>
+    <div class="field"><label for="bank-note">Note (optional)</label><input id="bank-note" type="text" maxlength="80" placeholder="e.g. Forgot to log some cash spends"></div>
+    <p id="bank-err" class="err" hidden></p>
+    <div class="row"><button id="bank-save" class="btn primary">Save</button><button class="btn ghost" data-close>Cancel</button></div>
+  </div>
+</section>
+
+<section id="useSheet" class="sheet" hidden aria-label="Use Reserve">
+  <div class="sheet-in">
+    <div class="grab"></div>
+    <h2>Use Reserve</h2>
+    <p class="quiet" id="use-avail"></p>
+    <div class="seg useseg" role="tablist">
+      <button type="button" data-use="invest" class="on">Invest</button>
+      <button type="button" data-use="spend">Spend</button>
+      <button type="button" data-use="prepay">Prepay a loan</button>
+    </div>
+    <p class="quiet" id="use-lead"></p>
+    <div class="field"><label for="use-amount">Amount (₹)</label><input id="use-amount" class="amount" type="number" inputmode="decimal" min="0" step="1" placeholder="0"></div>
+    <div class="field" id="f-use-fund"><label for="use-fund">Invest in</label><select id="use-fund"></select>
+      <input id="use-fund-new" type="text" maxlength="40" placeholder="e.g. FD – SBI, Gold coins" hidden></div>
+    <div class="field" id="f-use-env" hidden><label for="use-env">Envelope</label><select id="use-env"></select></div>
+    <div class="field" id="f-use-loan" hidden><label for="use-loan">Loan</label><select id="use-loan"></select></div>
+    <div class="field" id="f-use-note"><label for="use-note">Description (optional)</label><input id="use-note" type="text" maxlength="80" placeholder="e.g. 10 g gold coin"></div>
+    <div class="field"><label for="use-reason" id="use-reason-l">Reason</label><input id="use-reason" type="text" maxlength="120" placeholder="e.g. Washing machine repair"></div>
+    <p id="use-err" class="err" hidden></p>
+    <div class="row"><button id="use-save" class="btn primary">Use Reserve</button><button class="btn ghost" data-close>Cancel</button></div>
+  </div>
+</section>
+
+<section id="reviewSheet" class="sheet" hidden aria-label="Month-end review">
+  <div class="sheet-in">
+    <div class="grab"></div>
+    <div id="rv-body" class="stack"></div>
+  </div>
+</section>
+
+<section id="exportSheet" class="sheet" hidden aria-label="Download transactions">
+  <div class="sheet-in">
+    <div class="grab"></div>
+    <h2>Download transactions</h2>
+    <p class="quiet">Every spend, saving, money in, bank match and Reserve use, with who logged it, overrides and their reasons, and approval history. The file is made on this phone.</p>
+    <div class="grid2">
+      <div class="field"><label for="ex-from">From</label><select id="ex-from"></select></div>
+      <div class="field"><label for="ex-to">To</label><select id="ex-to"></select></div>
+    </div>
+    <p class="quiet" id="ex-count"></p>
+    <p id="ex-err" class="err" hidden></p>
+    <div class="row"><button id="ex-xlsx" class="btn primary">Excel</button><button id="ex-pdf" class="btn">PDF</button><button class="btn ghost" data-close>Close</button></div>
+  </div>
+</section>
+
 <section id="noticeSheet" class="sheet" hidden aria-label="Request answered">
   <div class="sheet-in">
     <div class="grab"></div>
@@ -233,9 +306,12 @@
 <section id="fundsSheet" class="sheet" hidden aria-label="Savings opening balances">
   <div class="sheet-in">
     <div class="grab"></div>
-    <h2>Savings plans &amp; balances</h2>
+    <h2>Savings, investments &amp; loans</h2>
     <p class="quiet">For each savings envelope, enter what you had saved before SpendWise (one time). For a chit fund or RD, add the plan to see instalments left, the payout, and how its return compares with an FD.</p>
     <div id="funds-rows" style="display:flex;flex-direction:column;gap:14px"></div>
+    <h2>Loans</h2>
+    <p class="quiet">For each loan EMI envelope, enter what you still owe today. SpendWise then lowers it with every EMI and prepayment you log, for your net worth.</p>
+    <div id="loan-rows" style="display:flex;flex-direction:column;gap:14px"></div>
     <p id="funds-msg" class="err" hidden></p>
     <div class="row"><button id="funds-save" class="btn primary">Save</button><button class="btn ghost" data-close>Cancel</button></div>
   </div>
@@ -282,11 +358,13 @@
     </dl>
     <p class="quiet" id="acctShareNote"></p>
     <button id="acctStmt" class="btn" style="align-self:flex-start">Suggest limits from my bank statement</button>
+    <button id="acctExport" class="btn" style="align-self:flex-start">Download my transactions (Excel / PDF)</button>
     <h2>Rules</h2>
     <div class="field"><label for="r-misc">Payments under this amount go to Misc automatically (₹)</label><input id="r-misc" type="number" inputmode="numeric" min="0" step="50"></div>
     <div class="field"><label for="r-ovr">Emergency overrides allowed per month</label><input id="r-ovr" type="number" inputmode="numeric" min="0" max="10" step="1"></div>
     <div class="field"><label for="r-cap">Largest single override (₹)</label><input id="r-cap" type="number" inputmode="numeric" min="0" step="500"></div>
     <div class="field"><label for="r-fd">FD rate to compare savings plans with (% a year)</label><input id="r-fd" type="number" inputmode="decimal" min="0" max="20" step="0.05"></div>
+    <div class="field"><label for="r-goal">Reserve goal (months of spending to keep aside)</label><input id="r-goal" type="number" inputmode="numeric" min="1" max="24" step="1"></div>
     <p id="rulesNote" class="quiet"></p>
     <p id="rulesMsg" class="ok" hidden></p>
     <button id="saveRules" class="btn" style="align-self:flex-start">Save rules</button>
