@@ -450,6 +450,8 @@ function checkDecisions() {
   const batch = writeBatch(fs); if (removeDeclinedEnvelopes(batch, r)) batch.commit().catch(console.error);
   openSheet('noticeSheet');
 }
+// "Show less" at the foot of an opened envelope list on the income tiles.
+document.addEventListener('click', ev => { const b = ev.target.closest('.inless'); if (!b) return; const d = b.closest('details'); if (d) { d.open = false; d.closest('.itile')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } });
 $('#noticeOk').addEventListener('click', () => {
   try { localStorage.setItem(SEEN_KEY, JSON.stringify([...seenDecisions(), noticeOpen].slice(-50))); } catch { /* shows again next time */ }
   noticeOpen = null; closeSheets(); setTimeout(checkDecisions, 400);
@@ -1347,8 +1349,8 @@ function incomeTilesHTML(s, k) {
   const names = (g, empty) => {
     if (!g.n) return `<small>${empty}</small>`;
     const first = esc(g.names.slice(0, 2).join(', '));
-    const list = `<ul>${g.items.map(i => `<li><span>${esc(i.name)}</span><b>${fmt(x.closed ? i.done : i.plan)}</b></li>`).join('')}<li class="tot"><span>Total${x.closed ? ' paid' : ' planned'}</span><b>${fmt(amt(g))}</b></li></ul>`;
-    return `<details class="inames"><summary>${first}${g.n > 2 ? ` <u>+${g.n - 2} more</u>` : ' <u>· amounts</u>'}</summary>${list}</details>`;
+    const list = `<ul>${g.items.map(i => `<li><span>${esc(i.name)}</span><b>${fmt(x.closed ? i.done : i.plan)}</b></li>`).join('')}<li class="tot"><span>Total${x.closed ? ' paid' : ' planned'}</span><b>${fmt(amt(g))}</b></li></ul><button type="button" class="inless">Show less ▴</button>`;
+    return `<details class="inames"><summary>${first}${g.n > 2 ? ` <u>+${g.n - 2} more</u>` : ' <u>· amounts</u>'}<u class="less">Show less ▴</u></summary>${list}</details>`;
   };
   const low = x.goal > 0 && ps < x.goal, gap = Math.max(0, Math.round(inc * x.goal / 100 - x.saveAmt));
   const free = x.closed ? 0 : Math.max(0, 100 - pl - pf - pd - pctOf(x.save.plan, inc) - pctOf(x.aside.plan, inc));
