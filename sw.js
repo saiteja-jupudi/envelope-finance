@@ -1,5 +1,5 @@
 // Network-first for the app's own files, falling back to the last cached copy when offline.
-const CACHE = 'envelopes-v38';
+const CACHE = 'envelopes-v39';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/logo-mark.png'];
 
 self.addEventListener('install', e => {

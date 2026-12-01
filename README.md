@@ -62,3 +62,7 @@ is still matched by amount and date. The user can correct each one's kind; the c
   solo, lowering it waits until next month.
 - **Download a month**: "Download <month>" on the month screen. On phones the file is made first, then "Save or share the file"
   opens the share sheet (phones only allow it straight after a tap).
+- **Month review engine** (Dec 2026): each spend is read by its description, payee and override reason and sorted into
+  regular / trip-or-occasion / yearly-or-one-time. Only regular spends set next month's limits. A trip's own envelope, and
+  spends naming it elsewhere (typo-tolerant), are not carried forward. Envelopes named like RDs, gold schemes or chits are
+  suggested as savings. Trips/occasions and yearly payments get savings suggestions (total ÷ 12) unless one already exists.

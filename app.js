@@ -1841,45 +1841,106 @@ const reserveUseText = c => c.use === 'invest' ? `Invest ${fmt(c.amount)} from R
   : `Prepay ${fmt(c.amount)} of ${c.loanName} from Reserve`;
 
 /* ---------- month-end review: plan next month from what was really spent ---------- */
-// Each spend is judged by its own description and payee first (the same keyword engine as the bank
-// statement analysis, plus the user's payee labels). The envelope it was logged in is only a fallback.
+// Each spend is judged by what it was for: its description, payee and override reason, not just the envelope
+// it was logged in. Spends are sorted into three kinds before any limit is suggested:
+//   regular  — happens every month (groceries, fuel, bills): sets next month's limits
+//   event    — a trip or an occasion (anniversary, wedding, Diwali, gifts, guests): not carried forward
+//   yearly   — yearly premiums and one-time buys (LIC, insurance, passport, a drill machine): not carried forward
+// Events and yearly/one-time spends become two savings suggestions, so the next one is paid for in advance.
 const NAME_HINTS = [
-  ['groceries', /grocer|vegetable|milk|kirana|provision|supermarket|fruit/i], ['eating', /eat|food|restaurant|dining|swiggy|zomato|snack|cafe/i],
-  ['health', /medic|doctor|hospital|pharma|health|clinic/i], ['transport', /fuel|petrol|transport|commute|cab|auto|vehicle|metro|bus/i],
-  ['bills', /bill|utilit|electric|internet|broadband|mobile|recharge|water|gas/i], ['shopping', /shop|cloth|dress|amazon|flipkart/i],
-  ['household', /household|home|house|maid|cleaning|repair/i], ['rent', /rent|maintenance/i], ['emi', /loan|\bemi\b/i],
-  ['personal', /salon|personal|groom|beauty|gym/i], ['subs', /subscri|\bott\b|netflix|entertain|movie/i], ['education', /school|fees|tuition|education|course/i],
-  ['insurance', /insur/i], ['travel', /trip|travel|holiday|vacation|flight|train/i], ['jewellery', /jewel|gold/i], ['taxes', /\btax\b|gst|challan/i],
-  ['cash', /cash|atm/i], ['misc', /misc|other|sundry/i],
+  ['groceries', /grocer|vegetable|veggies|\bveg\b|milk|curd|\beggs?\b|bread|kirana|provision|supermarket|hypermarket|fruit|\brice\b|\bdal\b|\batta\b|\boils?\b|batter|instamart|blinkit|zepto|big ?basket|amazon now|dmart/i],
+  ['eating', /eating|restaurant|dining|swiggy|zomato|snack|cafe|tiffin|\bdosa\b|pizza|biryani|ice ?cream|\bkfc\b|domino|mcdonald|bakery/i],
+  ['health', /medic|doctor|hospital|pharma|health|clinic|vaccin|tablet|syrup|apollo|medplus|\blab\b|diagnos/i],
+  ['transport', /fuel|petrol|diesel|transport|commute|\bcab\b|\bauto\b|vehicle|metro|\bbus\b|charging|parking|toll|fastag|uber|ola|rapido|service centre/i],
+  ['bills', /\bbill|utilit|electric|current bill|internet|broadband|mobile|recharge|water|\bgas\b|cylinder/i], ['subs', /subscri|\bott\b|netflix|hotstar|prime video|spotify|youtube|entertain|movie/i],
+  ['baby', /\bbab(y|u)\b|diaper|mamy ?poko|pampers|huggies|infant|toddler|\bkids?\b|child|\btoys?\b|firstcry|wipes/i],
+  ['shopping', /shop|cloth|dress|meesho|myntra|ajio|flipkart|amazon order/i],
+  ['household', /household|\bhome\b|house|\bmaid\b|cleaning|repair|porter|plumb|electrician|carpent|laundry|iron(ing)?\b|hardware/i],
+  ['personal', /salon|personal|groom|beauty|\bgym\b|trimm|haircut|barber|parlou?r/i], ['education', /school|fees|tuition|education|course|stationer|books?\b/i],
+  ['rent', /\brent\b|maintenance|society/i], ['emi', /loan|\bemi\b/i], ['insurance', /insur|premium|\blic\b/i], ['jewellery', /jewel|gold/i],
+  ['travel', /\btrip|travel|holiday|vacation|flight|train|irctc|redbus|bus ticket/i], ['taxes', /\btax\b|gst|challan/i], ['cash', /cash|atm/i],
+  ['misc', /misc|other|sundry/i],
 ];
-const FIXED_NAME_RE = /rent|\bemi\b|loan|chit|maintenance|insurance|\bsip\b|fees|school/i;
+const FIXED_NAME_RE = /rent|\bemi\b|loan|chit|maintenance|insurance|\bsip\b|fees|school|\bmaid\b/i;
+// Envelopes that are really savings even when set up as spends (an RD, a gold scheme at a jeweller, a chit).
+const SAVINGS_NAME_RE = /\brd\b|\bfd\b|chit|\bsips?\b|jewel|gold|\bnps\b|ppf|mutual|\bmfs?\b|recurring|deposit|invest/i;
 const roundUp = (v, step = 500) => Math.ceil(v / step) * step;
-function envCat(mod, name) { const h = NAME_HINTS.find(([, re]) => re.test(name)); if (h) return h[0]; const c = mod.categorise({ desc: name.toUpperCase() }); return c === 'people' ? 'misc' : c; }
-function realCat(mod, x, learned) {
-  const desc = [x.note, x.payeeName].filter(Boolean).join(' ').trim(); if (!desc) return null;
-  const pk = (x.payeeName || '').trim().toUpperCase(); if (pk && learned[pk] && learned[pk] !== 'misc') return learned[pk];
-  const c = mod.categorise({ desc: desc.toUpperCase() }, learned);
-  if (c !== 'misc' && c !== 'people') return c;
-  const h = NAME_HINTS.find(([k, re]) => k !== 'misc' && re.test(desc)); return h ? h[0] : null;
+const TRIP_RE = /\btrip|\btour\b|travel|holiday|vacation|getaway|outing|pilgrim|yatra|flight|hotel|resort|homestay|\btrek|irctc|redbus|bus ticket|train ticket|\bonward\b|return journey/i;
+const OCCASION_RE = /wedding|marriage|reception|engagement|anniversary|birthday|\bparty\b|\bgifts?\b|festival|diwali|deepavali|dussehra|dasara|sankranti|pongal|ugadi|christmas|rakhi|naming|house ?warming|gruhapravesam|griha ?pravesh|send ?off|farewell|\bguests?\b|aunt(ie|y)\b|\buncle\b|relatives|in-?laws|function|ceremony|\bpooja\b|\bpuja\b/i;
+const YEARLY_RE = /\blic\b|premium|insurance|renewal|annual|yearly|passport|\bvisa\b|licen[cs]e|registration|vaccin/i;
+const BIGBUY_RE = /drill|machine|appliance|furniture|mattress|fridge|refrigerator|washing|microwave|mixer|grinder|cooler|\bac\b|laptop|television|\btv\b|bed ?rail|cupboard|almirah|sofa|\bcot\b|stroller|pram|car ?seat/i;
+const eventKind = t => !t ? null : TRIP_RE.test(t) ? 'trip' : OCCASION_RE.test(t) ? 'occasion' : null;
+const daySpan = list => { const d = list.map(x => x.date).filter(Boolean).sort(); return d.length ? Math.round((new Date(d[d.length - 1]) - new Date(d[0])) / 864e5) + 1 : 0; };
+// Everything a person wrote about a spend: description, payee, and the reason given for an override.
+const descOf = x => [x.note, x.payeeName, x.overrideReason, x.reason].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+const shortDesc = x => (x.note || x.overrideReason || x.payeeName || x.reason || '').trim();
+// Small typo-tolerant word match, so "Hoyasala" still links to the "Hoysala Village trip" envelope.
+function nearWord(a, b) {
+  if (a === b) return true; if (Math.min(a.length, b.length) < 5 || Math.abs(a.length - b.length) > 2) return false;
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]); for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length] <= 2;
 }
-// One month, re-sorted by real category: per envelope (by lower-case name) what really belonged there.
-function realByEnvelope(mod, k, learned) {
-  const st = stats(k), env = st.spendEnv, catOf = new Map(env.map(e => [e.id, envCat(mod, e.name)]));
-  const homeOf = cat => env.find(e => catOf.get(e.id) === cat);
-  const real = {}, misfiled = [], unhomed = {}, unclear = [];
+const GENERIC_WORDS = new Set(['trip', 'tour', 'travel', 'village', 'holiday', 'vacation', 'visit', 'family', 'with', 'the', 'and', 'for', 'friends', 'weekend', 'party', 'function', 'outing', 'stay']);
+const words = t => String(t || '').toLowerCase().split(/[^a-z]+/).filter(w => w.length >= 4);
+function catsOf(mod, name) {
+  if (/loan|\bemi\b/i.test(name)) return new Set(['emi']); // "Home Loan" is a loan, not household
+  const s = new Set(NAME_HINTS.filter(([, re]) => re.test(name)).map(([k]) => k));
+  if (!s.size) { const c = mod.categorise({ desc: name.toUpperCase() }); s.add(c === 'people' ? 'misc' : c); }
+  return s;
+}
+function realCat(mod, x, learned) {
+  const desc = descOf(x); if (!desc) return null;
+  const pk = (x.payeeName || '').trim().toUpperCase(); if (pk && learned[pk] && learned[pk] !== 'misc') return learned[pk];
+  const h = NAME_HINTS.find(([k, re]) => k !== 'misc' && re.test(desc)); if (h) return h[0];
+  const c = mod.categorise({ desc: desc.toUpperCase() }, learned);
+  return c !== 'misc' && c !== 'people' ? c : null;
+}
+// Reads one month. Every spend gets a kind (regular / event / yearly) and, if regular, the envelope it really belongs to.
+function readMonth(mod, k, learned) {
+  const st = stats(k), env = st.spendEnv, cats = new Map(env.map(e => [e.id, catsOf(mod, e.name)]));
+  const isCatchAll = e => cats.get(e.id).has('misc') && cats.get(e.id).size === 1;
+  const asSaving = e => SAVINGS_NAME_RE.test(e.name) && !/loan|\bemi\b/i.test(e.name);
+  // Envelopes made for one event (a trip, an occasion), and the distinctive words in their names.
+  const eventEnvs = env.filter(e => !FIXED_NAME_RE.test(e.name) && !asSaving(e) && eventKind(e.name));
+  const eventTokens = eventEnvs.map(e => ({ e, toks: words(e.name).filter(w => !GENERIC_WORDS.has(w)) }));
+  const linkedEvent = x => { const ws = words(descOf(x)); return eventTokens.find(t => t.toks.some(tk => ws.some(w => nearWord(w, tk)))); };
+  // Variable spends never move into a fixed envelope (a repair doesn't belong in Maid or Rent).
+  const FIXED_CATS = ['rent', 'emi', 'insurance', 'education'];
+  const homeOf = cat => env.find(e => !eventEnvs.includes(e) && !asSaving(e) && cats.get(e.id).has(cat) && (!FIXED_NAME_RE.test(e.name) || FIXED_CATS.includes(cat)));
+  const real = {}, misfiled = [], unhomed = {}, unclear = [], events = [], yearly = [];
+  const add = (e, amt) => { const n = e.name.trim().toLowerCase(); real[n] = (real[n] || 0) + amt; };
   for (const x of st.tb) {
     const logged = env.find(e => e.id === x.envelopeId); if (!logged) continue; // savings, removed envelopes
-    const rc = realCat(mod, x, learned), home = rc ? homeOf(rc) : null;
+    const d = descOf(x);
+    // 1. Trips and occasions: the event's own envelope, anything naming the event, or trip/occasion words.
+    if (eventEnvs.includes(logged)) { events.push({ x, group: logged.name, kind: eventKind(logged.name), own: true }); continue; }
+    const link = linkedEvent(x);
+    if (link) { events.push({ x, group: link.e.name, kind: eventKind(link.e.name), from: logged }); continue; }
+    const ek = eventKind(d);
+    if (ek && !FIXED_NAME_RE.test(logged.name)) { events.push({ x, group: ek === 'trip' ? 'Other travel' : 'Occasions & gifts', kind: ek, from: logged }); continue; }
+    // 2. Yearly payments and one-time buys (not a loan's own EMI).
+    // (A premium paid from the insurance envelope itself is that envelope's regular payment.)
+    if ((YEARLY_RE.test(d) || BIGBUY_RE.test(d)) && !(cats.get(logged.id).has('insurance') && !/vaccin|passport/i.test(d))) {
+      yearly.push({ x, kind: BIGBUY_RE.test(d) ? 'buy' : 'yearly', from: logged }); continue;
+    }
+    // 3. Regular: counted in the envelope it really belongs to.
+    const rc = realCat(mod, x, learned), here = cats.get(logged.id), home = rc ? homeOf(rc) : null;
     let target = logged;
-    if (rc && home && home.id !== logged.id && catOf.get(logged.id) !== rc) { target = home; misfiled.push({ x, from: logged, to: home }); }
-    else if (rc && !home && rc !== catOf.get(logged.id) && !['misc', 'people', 'cash'].includes(rc)) { (unhomed[rc] = unhomed[rc] || []).push(x); }
-    else if (!rc && catOf.get(logged.id) === 'misc') unclear.push(x);
-    const n = target.name.trim().toLowerCase(); real[n] = (real[n] || 0) + x.amount;
+    if (asSaving(logged)) { // the saving itself stays; a spend parked here moves to where it belongs
+      if (rc && home && !['savings', 'jewellery'].includes(rc)) { target = home; misfiled.push({ x, from: logged, to: home }); }
+    }
+    else if (rc && here.has(rc)) { /* right envelope */ }
+    else if (rc && home) { target = home; misfiled.push({ x, from: logged, to: home }); }
+    else if (rc && !home && !['misc', 'people', 'cash'].includes(rc)) (unhomed[rc] = unhomed[rc] || []).push(x);
+    else if (!rc && isCatchAll(logged)) unclear.push(x);
+    add(target, x.amount);
   }
-  return { st, real, misfiled, unhomed, unclear, catOf };
+  return { st, real, misfiled, unhomed, unclear, events, yearly, cats, eventEnvs, asSaving, isCatchAll };
 }
 // When an envelope's (logged) spending first went past its limit, as a day of the month.
 function ranOutDay(st, e) { let c = 0; for (const x of [...st.tb].filter(x => x.envelopeId === e.id).sort((a, b) => a.date.localeCompare(b.date))) { c += x.amount; if (c > (+e.limit || 0)) return +x.date.slice(8, 10); } return null; }
+const ordinal = n => n + ([, 'st', 'nd', 'rd'][n % 10 > 3 || (n > 10 && n < 14) ? 0 : n % 10] || 'th');
 
 let review = null;
 async function openReview(k) {
@@ -1887,84 +1948,132 @@ async function openReview(k) {
   if (!R) { toast('Set up a month first.'); return; }
   closeSheets(); $('#rv-body').innerHTML = '<p class="quiet">Reading your spends…</p>'; openSheet('reviewSheet');
   const mod = await stmtMod(), learned = loadLearned(), next = shiftKey(R, 1);
-  const hist = Object.keys(months).filter(x => x <= R).sort().slice(-3).map(x => ({ k: x, ...realByEnvelope(mod, x, learned) }));
+  const hist = Object.keys(months).filter(x => x <= R).sort().slice(-3).map(x => ({ k: x, ...readMonth(mod, x, learned) }));
   const main = hist[hist.length - 1], st = main.st, f = flow(R);
-  // Repeated descriptions with no envelope of their own (e.g. "Diapers" 3 times in Misc) become a suggested envelope,
-  // and their amount comes out of the envelope they were logged in, so nothing is budgeted twice.
-  const wordKey = x => (x.note || x.payeeName || '').trim().toLowerCase().split(/\s+/).slice(0, 2).join(' ');
-  const words = {};
-  for (const x of main.unclear) { const w = wordKey(x); if (w.length > 2) (words[w] = words[w] || []).push(x); }
-  const repeated = Object.entries(words).filter(([w, list]) => list.length >= 3 && !st.env.some(e => e.name.trim().toLowerCase() === w));
+  // Descriptions repeated 3+ times in the catch-all envelope (e.g. "Diapers") that have no envelope of their own.
+  const wordKey = x => shortDesc(x).toLowerCase().split(/\s+/).slice(0, 2).join(' ');
+  const byWord = {}; for (const x of main.unclear) { const w = wordKey(x); if (w.length > 2) (byWord[w] = byWord[w] || []).push(x); }
+  const earlier = hist.slice(0, -1), seenBefore = w => earlier.some(h => h.st.t.some(x => wordKey(x) === w));
+  // A burst of one description within a few days (e.g. "Coorg stay" 4 times over a weekend) is an outing, not a habit.
+  const isBurst = list => daySpan(list) <= 4 || (earlier.length > 0 && !seenBefore(wordKey(list[0])) && daySpan(list) <= 10);
+  const cands = Object.entries(byWord).filter(([w, list]) => list.length >= 3 && !st.env.some(e => e.name.trim().toLowerCase() === w));
+  const repeated = cands.filter(([, list]) => !isBurst(list));
+  for (const [w, list] of cands.filter(([, list]) => isBurst(list))) for (const x of list) {
+    main.events.push({ x, group: cap(w), kind: 'trip', from: st.spendEnv.find(e => e.id === x.envelopeId) });
+    const e = st.spendEnv.find(v => v.id === x.envelopeId); if (e) { const n = e.name.trim().toLowerCase(); main.real[n] = (main.real[n] || 0) - x.amount; }
+  }
   for (const h of hist) for (const [w] of repeated) for (const x of h.unclear.filter(x => wordKey(x) === w)) {
     const e = h.st.spendEnv.find(v => v.id === x.envelopeId); if (!e) continue; const n = e.name.trim().toLowerCase(); h.real[n] = (h.real[n] || 0) - x.amount;
   }
+  // Categories with no envelope of their own: a new envelope if big enough, otherwise kept in the catch-all.
+  const catchAll = st.spendEnv.find(main.isCatchAll);
+  const newEnv = [];
+  for (const [cat, list] of Object.entries(main.unhomed)) {
+    const total = sumAmt(list);
+    if (cat === 'misc' || (total < 1000 && list.length < 3)) continue;
+    for (const h of hist) for (const x of (h.unhomed[cat] || [])) { const e = h.st.spendEnv.find(v => v.id === x.envelopeId); if (e) { const n = e.name.trim().toLowerCase(); h.real[n] = (h.real[n] || 0) - x.amount; } }
+    const c = mod.ALL_CATS.find(x => x.key === cat), nm = cat === 'baby' ? 'Baby' : c ? c.name : cap(cat);
+    newEnv.push({ name: nm, limit: roundUp(total * 1.05), why: `${list.length} spend${list.length > 1 ? 's' : ''}, ${fmt(total)}: ${esc(list.slice(0, 3).map(shortDesc).filter(Boolean).join(', '))}`, on: true });
+  }
+  for (const [w, list] of repeated) if (!newEnv.some(n => n.name.toLowerCase() === w)) newEnv.push({ name: cap(w), limit: roundUp(sumAmt(list) * 1.05), why: `${list.length} spends in ${label(R, true)}, ${fmt(sumAmt(list))}`, on: true });
+
   const rows = st.spendEnv.map(e => {
     const n = e.name.trim().toLowerCase(), lim = +e.limit || 0, realNow = main.real[n] || 0, logged = st.byEnv[e.id] || 0;
-    const series = hist.map(h => h.real[n]).filter(v => v != null);
     const vals = hist.filter(h => h.st.spendEnv.some(x => x.name.trim().toLowerCase() === n)).map(h => h.real[n] || 0);
     const typical = vals.length >= 2 ? [...vals].sort((a, b) => a - b)[Math.floor(vals.length / 2)] : realNow;
     const base = vals.length >= 2 ? Math.max(typical, vals.reduce((a, v) => a + Math.min(v, typical * 2), 0) / vals.length) : realNow;
-    const ovr = st.tb.filter(x => x.envelopeId === e.id && (x.override || x.breach));
     const inMis = sumAmt(main.misfiled.filter(m => m.to.id === e.id).map(m => m.x)), outMis = sumAmt(main.misfiled.filter(m => m.from.id === e.id).map(m => m.x));
-    const fixed = FIXED_NAME_RE.test(e.name), catchAll = main.catOf.get(e.id) === 'misc';
-    let sug = lim, why = [];
+    const evOut = sumAmt(main.events.filter(v => v.from && v.from.id === e.id).map(v => v.x)), yrOut = sumAmt(main.yearly.filter(v => v.from.id === e.id).map(v => v.x));
+    const fixed = FIXED_NAME_RE.test(e.name) && !main.asSaving(e), isCA = main.isCatchAll(e);
+    const base0 = { id: e.id, name: e.name, lim, logged, realNow };
+    // A trip or occasion's own envelope: shown, but not carried into next month.
+    if (main.eventEnvs.includes(e)) {
+      const linked = main.events.filter(v => v.group === e.name), days = daySpan(linked.filter(v => v.own).map(v => v.x));
+      return { ...base0, sug: roundUp(Math.max(logged, lim), 100), keep: false, oneOff: eventKind(e.name), changed: false,
+        why: `One-off ${eventKind(e.name)} in ${label(R, true)}: ${fmt(sumAmt(linked.map(v => v.x)))} in all${linked.some(v => !v.own) ? ', counting spends for it logged in other envelopes' : ''}. Not carried into ${label(next, true)}; tick it if another is planned.` };
+    }
+    // A savings envelope set up as a spend (an RD, a gold scheme): suggest counting it as savings.
+    if (main.asSaving(e)) {
+      const why = [`Looks like savings, not spending. It will count towards the savings goal`];
+      if (outMis + yrOut + evOut > 0) why.push(`${fmt(outMis + yrOut + evOut)} of spends logged here are counted where they belong`);
+      return { ...base0, sug: lim, keep: true, toSave: true, why: why.join(' · '), changed: false };
+    }
+    let sug = lim; const why = [];
     if (fixed) { sug = Math.max(lim, Math.round(realNow)); why.push(realNow > lim ? `Paid ${fmt(realNow)} against ${fmt(lim)}` : 'Fixed payment, kept the same'); }
-    else if (!vals.some(v => v > 0) && !catchAll) { sug = 0; why.push(`Nothing spent in ${vals.length > 1 ? 'the last ' + vals.length + ' months' : label(R, true)}`); }
+    else if (!vals.some(v => v > 0) && !isCA && vals.length < 2) { sug = lim; why.push(`No regular spends in ${label(R, true)}, once trips, occasions and one-time buys are set aside. Kept for now; untick if not needed`); }
+    else if (!vals.some(v => v > 0) && !isCA) { sug = 0; why.push(`Nothing spent in ${vals.length > 1 ? 'the last ' + vals.length + ' months' : label(R, true)}, once trips, occasions and one-time buys are set aside`); }
     else {
-      const target = catchAll ? Math.max(1000, roundUp(base * 1.05)) : roundUp(base * 1.05); // keep a small catch-all
-      if (Math.abs(target - lim) < Math.max(500, lim * 0.05)) { sug = lim; why.push(`Really spent ${fmt(realNow)} of ${fmt(lim)}: about right`); }
-      else { sug = target; why.push(realNow > lim ? `Really spent ${fmt(realNow)}, ${fmt(realNow - lim)} over` : `Used only ${fmt(realNow)} of ${fmt(lim)}`); }
+      const target = isCA ? Math.max(1000, roundUp(base * 1.1)) : roundUp(base * 1.05);
+      if (Math.abs(target - lim) < Math.max(500, lim * 0.05)) { sug = lim; why.push(`Regular spends ${fmt(realNow)} of ${fmt(lim)}: about right`); }
+      else { sug = target; why.push(realNow > lim ? `Regular spends ${fmt(realNow)}, ${fmt(realNow - lim)} over` : `Regular spends only ${fmt(realNow)} of ${fmt(lim)}`); }
       if (vals.length >= 2) why.push(`usual month ${fmt(typical)}`);
     }
-    if (inMis > 0) why.push(`${fmt(inMis)} of it was logged in other envelopes`);
+    if (inMis > 0) why.push(`includes ${fmt(inMis)} logged in other envelopes`);
     if (outMis > 0) why.push(`${fmt(outMis)} logged here belonged elsewhere`);
-    const moved = repeated.reduce((a, [w, list]) => a + sumAmt(list.filter(x => x.envelopeId === e.id)), 0);
+    if (evOut + yrOut > 0) why.push(`${fmt(evOut + yrOut)} for trips, occasions or one-time buys left out`);
+    const moved = repeated.reduce((a, [, list]) => a + sumAmt(list.filter(x => x.envelopeId === e.id)), 0);
     if (moved > 0) why.push(`${fmt(moved)} moves to a new envelope below`);
-    if (ovr.length) why.push(`${ovr.length} override${ovr.length > 1 ? 's' : ''}: ${ovr.map(x => x.overrideReason || x.note || '').filter(Boolean).slice(0, 2).join(', ') || 'no reason given'}`);
-    return { id: e.id, name: e.name, lim, logged, realNow, sug, keep: sug > 0 || fixed, why: why.join(' · '), changed: sug !== lim };
+    return { ...base0, sug, keep: sug > 0 || fixed, why: why.join(' · '), changed: sug !== lim };
   });
   // Spends parked in the wrong envelope, grouped "from → to".
   const groups = {};
   for (const m of main.misfiled) { const key = m.from.id + '>' + m.to.id; (groups[key] = groups[key] || { from: m.from, to: m.to, list: [] }).list.push(m.x); }
   const misfiled = Object.values(groups).map(g => ({ ...g, total: sumAmt(g.list), ranOut: ranOutDay(st, g.to) })).sort((a, b) => b.total - a.total);
-  // New envelopes: categories with no home, and repeated descriptions sitting in Misc.
-  const newEnv = [];
-  for (const [cat, list] of Object.entries(main.unhomed)) {
-    const total = sumAmt(list); if (total < 1000 && list.length < 3) continue;
-    const c = mod.ALL_CATS.find(x => x.key === cat); newEnv.push({ name: c ? c.name : cat, limit: roundUp(total * 1.05), why: `${list.length} spend${list.length > 1 ? 's' : ''}, ${fmt(total)} (e.g. ${esc(list[0].note || list[0].payeeName || '')})`, on: true });
-  }
-  for (const [w, list] of repeated) if (!newEnv.some(n => n.name.toLowerCase() === w)) newEnv.push({ name: cap(w), limit: roundUp(sumAmt(list) * 1.05), why: `${list.length} spends in ${label(R, true)}, ${fmt(sumAmt(list))}`, on: true });
-  review = { R, next, rows, misfiled, newEnv, salary: st.salary, saves: st.saveEnv.map(e => ({ id: e.id, name: e.name, limit: +e.limit || 0 })), f };
+  // Trips & occasions, grouped; yearly payments and one-time buys.
+  const evGroups = {};
+  for (const v of main.events) (evGroups[v.group] = evGroups[v.group] || { name: v.group, kind: v.kind, list: [], elsewhere: 0 }).list.push(v.x);
+  for (const v of main.events) if (!v.own && v.from) evGroups[v.group].elsewhere += v.x.amount;
+  const events = Object.values(evGroups).map(g => ({ ...g, total: sumAmt(g.list), eg: g.list.map(shortDesc).filter(Boolean).slice(0, 4) })).sort((a, b) => b.total - a.total);
+  const yearly = main.yearly.map(v => ({ x: v.x, kind: v.kind, from: v.from.name })).sort((a, b) => b.x.amount - a.x.amount);
+  const evTotal = events.reduce((a, g) => a + g.total, 0), yrTotal = sumAmt(yearly.map(v => v.x));
+  // Savings suggestions so these are paid for ahead next time, unless a savings envelope already does it.
+  const has = re => st.saveEnv.find(e => re.test(e.name)) || st.spendEnv.find(e => main.asSaving(e) && re.test(e.name));
+  const tripFund = has(/trip|travel|holiday|vacation|occasion|festival|event/i), yearFund = has(/yearly|annual|premium|big ?buy|sinking/i);
+  if (evTotal >= 2000 && !tripFund) newEnv.push({ name: 'Trips & occasions', type: 'save', limit: roundUp(evTotal / 12, 100),
+    why: `${label(R, true)} had ${fmt(evTotal)} of trips and occasions. Putting this aside each month pays for a year like it, without overrides.`, on: true });
+  if (yrTotal >= 2000 && !yearFund) newEnv.push({ name: 'Yearly payments & big buys', type: 'save', limit: roundUp(yrTotal / 12, 100),
+    why: `${label(R, true)} had ${fmt(yrTotal)} of yearly payments and one-time buys (${esc(yearly.slice(0, 3).map(v => shortDesc(v.x)).join(', '))}). Spread over 12 months.`, on: true });
+  review = { R, next, rows, misfiled, newEnv, events, yearly, evTotal, yrTotal, tripFund: tripFund ? tripFund.name : '', yearFund: yearFund ? yearFund.name : '',
+    salary: st.salary, saves: st.saveEnv.map(e => ({ id: e.id, name: e.name, limit: +e.limit || 0 })), f };
   renderReview();
+}
+function reviewTotals(r) {
+  const spend = r.rows.filter(x => x.keep && !x.toSave).reduce((a, x) => a + (+x.sug || 0), 0) + r.newEnv.filter(x => x.on && x.type !== 'save').reduce((a, x) => a + (+x.limit || 0), 0);
+  const save = r.saves.reduce((a, x) => a + x.limit, 0) + r.rows.filter(x => x.keep && x.toSave).reduce((a, x) => a + (+x.sug || 0), 0) + r.newEnv.filter(x => x.on && x.type === 'save').reduce((a, x) => a + (+x.limit || 0), 0);
+  return { spend, save, pct: r.salary ? Math.round(save / r.salary * 100) : 0 };
+}
+function reviewTotalsHTML(r) {
+  const t = reviewTotals(r), goal = rules().savingsGoal, low = goal > 0 && r.salary && t.pct < goal, left = r.salary - t.spend - t.save;
+  return `<p class="sttotal alloc">Spending ${fmt(t.spend)} · Saving ${fmt(t.save)} (${t.pct}%) · ${left >= 0 ? `${fmt(left)} not in any envelope` : `${fmt(-left)} more than the salary`} · salary ${fmt(r.salary)}</p>
+    ${low ? `<p class="ilow"><b>Savings are low.</b> ${t.pct}% of salary is below the ${goal}% goal. Saving ${fmt(Math.round(r.salary * goal / 100 - t.save))} more would reach it.</p>` : ''}`;
 }
 function renderReview() {
   const r = review, st = stats(r.R), closed = r.R < THIS;
-  const ovrN = overridesUsed(r.R), totalSug = r.rows.filter(x => x.keep).reduce((a, x) => a + (+x.sug || 0), 0) + r.newEnv.filter(x => x.on).reduce((a, x) => a + (+x.limit || 0), 0);
   let h = `<h2>${closed ? 'Review of' : 'So far in'} ${label(r.R)}</h2>
     <div class="stfacts">
       <div><span class="label">Spent</span><b>${fmt(st.spent)}</b><small>of ${fmt(st.budget)} budgeted</small></div>
       <div><span class="label">${closed ? 'Moved to Reserve' : 'Unspent so far'}</span><b class="${r.f.toReserve < 0 ? 'neg' : 'pos'}">${fmt(r.f.toReserve)}</b><small>${r.f.toReserve < 0 ? 'more went out than came in' : 'salary and money in, minus spends and savings'}</small></div>
-      <div><span class="label">Emergency overrides</span><b>${ovrN}</b><small>of ${rules().overridesPerMonth} allowed</small></div>
-      <div><span class="label">Envelopes over limit</span><b>${st.spendEnv.filter(e => (st.byEnv[e.id] || 0) > (+e.limit || 0)).length}</b><small>of ${st.spendEnv.length}</small></div>
+      <div><span class="label">Trips &amp; occasions</span><b>${fmt(r.evTotal)}</b><small>not carried into ${label(r.next, true)}</small></div>
+      <div><span class="label">Yearly &amp; one-time</span><b>${fmt(r.yrTotal)}</b><small>premiums, documents, big buys</small></div>
     </div>`;
-  if (r.misfiled.length) {
-    h += `<details class="stsec" open><summary>Spends in a different envelope (${r.misfiled.length})</summary><ul class="stlist">${r.misfiled.map(g => `<li><span>${fmt(g.total)} in <b>${esc(g.from.name)}</b> looks like <b>${esc(g.to.name)}</b><small>${g.list.length} spend${g.list.length > 1 ? 's' : ''}: ${esc(g.list.slice(0, 3).map(x => x.note || x.payeeName).join(', '))}${g.ranOut ? ` · ${esc(g.to.name)} ran out on the ${g.ranOut}${[, 'st', 'nd', 'rd'][g.ranOut % 10 > 3 || (g.ranOut > 10 && g.ranOut < 14) ? 0 : g.ranOut % 10] || 'th'}` : ''}</small></span></li>`).join('')}</ul>
-      <p class="quiet small">These are counted where they really belong in the suggestions below.</p></details>`;
-  }
-  h += `<h2>Plan for ${label(r.next)}</h2><p class="quiet" style="margin:0">Based on what each spend was for${Object.keys(months).filter(x => x <= r.R).length > 1 ? ', averaged over recent months' : ''}. Change any amount; untick to leave an envelope out.</p><div class="sugs">`;
+  if (r.events.length) h += `<details class="stsec" open><summary>Trips &amp; occasions (${fmt(r.evTotal)})</summary><ul class="stlist">${r.events.map(g => `<li><span><b>${esc(g.name)}</b> · ${fmt(g.total)}<small>${g.list.length} spend${g.list.length > 1 ? 's' : ''}${g.elsewhere ? `, ${fmt(g.elsewhere)} of it logged in other envelopes` : ''}: ${esc(g.eg.join(', '))}${g.list.length > g.eg.length ? '…' : ''}</small></span></li>`).join('')}</ul>
+    <p class="quiet small">Kept out of next month's limits.${r.tripFund ? ` Your ${esc(r.tripFund)} envelope saves for these.` : ''}</p></details>`;
+  if (r.yearly.length) h += `<details class="stsec" open><summary>Yearly payments &amp; one-time buys (${fmt(r.yrTotal)})</summary><ul class="stlist">${r.yearly.map(v => `<li><span><b>${esc(shortDesc(v.x) || 'Spend')}</b> · ${fmt(v.x.amount)}<small>${v.kind === 'buy' ? 'One-time buy' : 'Yearly or occasional payment'} · logged in ${esc(v.from)}</small></span></li>`).join('')}</ul>
+    <p class="quiet small">Kept out of next month's limits.${r.yearFund ? ` Your ${esc(r.yearFund)} envelope saves for these.` : ''}</p></details>`;
+  if (r.misfiled.length) h += `<details class="stsec"><summary>Regular spends in a different envelope (${r.misfiled.length})</summary><ul class="stlist">${r.misfiled.map(g => `<li><span>${fmt(g.total)} in <b>${esc(g.from.name)}</b> looks like <b>${esc(g.to.name)}</b><small>${g.list.length} spend${g.list.length > 1 ? 's' : ''}: ${esc(g.list.slice(0, 4).map(shortDesc).join(', '))}${g.ranOut ? ` · ${esc(g.to.name)} ran out on the ${ordinal(g.ranOut)}` : ''}</small></span></li>`).join('')}</ul>
+    <p class="quiet small">Counted where they really belong in the plan below.</p></details>`;
+  h += `<h2>Plan for ${label(r.next)}</h2><p class="quiet" style="margin:0">Based on regular spends only${Object.keys(months).filter(x => x <= r.R).length > 1 ? ', averaged over recent months' : ''}. Change any amount; untick to leave an envelope out.</p><div class="sugs">`;
   for (const x of r.rows) h += `<div class="sug${x.keep ? '' : ' off'}"><input type="checkbox" data-rv="row" data-id="${esc(x.id)}" ${x.keep ? 'checked' : ''} aria-label="Keep ${esc(x.name)}">
-      <div style="min-width:0"><b>${esc(x.name)}</b>${x.changed ? `<span class="tag">${x.sug > x.lim ? 'Raise' : 'Lower'}</span>` : ''}</div>
+      <div style="min-width:0"><b>${esc(x.name)}</b>${x.oneOff ? '<span class="tag">One-off</span>' : x.toSave ? '<span class="tag">Saving</span>' : x.changed ? `<span class="tag">${x.sug > x.lim ? 'Raise' : 'Lower'}</span>` : ''}</div>
       <input class="lim" type="number" inputmode="numeric" min="0" step="100" data-rv="lim" data-id="${esc(x.id)}" value="${x.sug}" aria-label="Limit for ${esc(x.name)}">
       <div class="meta">Was ${fmt(x.lim)} · ${esc(x.why)}</div></div>`;
   h += '</div>';
-  if (r.newEnv.length) {
-    h += `<h2>New envelopes</h2><div class="sugs">${r.newEnv.map((x, i) => `<div class="sug${x.on ? '' : ' off'}"><input type="checkbox" data-rv="new" data-i="${i}" ${x.on ? 'checked' : ''} aria-label="Add ${esc(x.name)}">
-      <div style="min-width:0"><input class="nm" data-rv="newname" data-i="${i}" value="${esc(x.name)}" maxlength="40" aria-label="Envelope name"><span class="tag">New</span></div>
+  if (r.newEnv.length) h += `<h2>New envelopes</h2><div class="sugs">${r.newEnv.map((x, i) => `<div class="sug${x.on ? '' : ' off'}"><input type="checkbox" data-rv="new" data-i="${i}" ${x.on ? 'checked' : ''} aria-label="Add ${esc(x.name)}">
+      <div style="min-width:0"><input class="nm" data-rv="newname" data-i="${i}" value="${esc(x.name)}" maxlength="40" aria-label="Envelope name"><span class="tag">${x.type === 'save' ? 'New saving' : 'New'}</span></div>
       <input class="lim" type="number" inputmode="numeric" min="0" step="100" data-rv="newlim" data-i="${i}" value="${x.limit}" aria-label="Limit">
       <div class="meta">${x.why}</div></div>`).join('')}</div>`;
-  }
   if (r.saves.length) h += `<p class="quiet small">Savings envelopes stay as they are: ${r.saves.map(x => `${esc(x.name)} ${fmt(x.limit)}`).join(', ')}.</p>`;
-  h += `<p class="sttotal alloc">Spending ${fmt(totalSug)} · Saving ${fmt(r.saves.reduce((a, x) => a + x.limit, 0))} of salary ${fmt(r.salary)}</p>
+  h += `<div id="rv-totals">${reviewTotalsHTML(r)}</div>
     <div class="sheet-actions"><div class="row"><button class="btn primary" data-rv="use">Use for ${label(r.next, true)}</button><button class="btn ghost" data-close-rv>Close</button></div></div>`;
   $('#rv-body').innerHTML = h;
 }
@@ -1976,6 +2085,8 @@ $('#rv-body').addEventListener('input', ev => {
   else if (t.dataset.rv === 'newlim' && ne) ne.limit = Math.round(+t.value || 0);
   else if (t.dataset.rv === 'newname' && ne) ne.name = t.value;
   else if (t.dataset.rv === 'new' && ne) { ne.on = t.checked; t.closest('.sug').classList.toggle('off', !t.checked); }
+  else return;
+  $('#rv-totals').innerHTML = reviewTotalsHTML(r);
 });
 $('#rv-body').addEventListener('click', ev => {
   if (ev.target.closest('[data-close-rv]')) { closeSheets(); return; }
@@ -1987,9 +2098,9 @@ $('#rv-body').addEventListener('click', ev => {
   planDraft.envelopes = planDraft.envelopes.flatMap(e => {
     const x = byId.get(e.id) || r.rows.find(y => y.name.trim().toLowerCase() === String(e.name).trim().toLowerCase());
     if (!x) return [e];
-    return x.keep ? [{ ...e, limit: x.sug }] : [];
+    return x.keep ? [{ ...e, limit: x.sug, ...(x.toSave ? { type: 'save' } : {}) }] : [];
   });
-  for (const x of r.newEnv.filter(x => x.on && x.name.trim())) if (!planDraft.envelopes.some(e => String(e.name).trim().toLowerCase() === x.name.trim().toLowerCase())) planDraft.envelopes.push({ id: uid(), name: x.name.trim(), limit: x.limit, type: 'spend' });
+  for (const x of r.newEnv.filter(x => x.on && x.name.trim())) if (!planDraft.envelopes.some(e => String(e.name).trim().toLowerCase() === x.name.trim().toLowerCase())) planDraft.envelopes.push({ id: uid(), name: x.name.trim(), limit: x.limit, type: x.type || 'spend' });
   if (!+$('#plan-salary').value && r.salary) $('#plan-salary').value = r.salary;
   renderPlanRows(); toast('Check the amounts and tap Save');
 });
@@ -2073,12 +2184,14 @@ $('#ex-pdf').addEventListener('click', async () => {
     const { jsPDF } = window.jspdf, d = exportData(a, b), pdf = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
     // The PDF's built-in font has no ₹ sign, so amounts are written as "Rs".
     const rs = v => (v < 0 ? '-' : '') + 'Rs ' + Math.round(Math.abs(+v || 0)).toLocaleString('en-IN');
+    // Same for text cells (approvals say "₹2,000 → ₹4,000"): the built-in font has neither ₹ nor →.
+    const pdfText = v => String(v ?? '').replace(/₹\s?/g, 'Rs ').replace(/→/g, '->').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-').replace(/…/g, '...');
     const table = (title, rows, money) => {
       if (!rows.length) return;
       let y = (pdf.lastAutoTable ? pdf.lastAutoTable.finalY : 70) + 28; if (y > 520) { pdf.addPage(); y = 50; }
       pdf.setFontSize(12); pdf.setTextColor(29, 35, 64); pdf.text(title, 40, y);
       const head = Object.keys(rows[0]);
-      pdf.autoTable({ startY: y + 8, head: [head], body: rows.map(r => head.map(k => money.includes(k) ? rs(r[k]) : String(r[k] ?? ''))), styles: { fontSize: 7.5, cellPadding: 3, overflow: 'linebreak' }, headStyles: { fillColor: [31, 111, 224] }, margin: { left: 40, right: 40 } });
+      pdf.autoTable({ startY: y + 8, head: [head], body: rows.map(r => head.map(k => money.includes(k) ? rs(r[k]) : pdfText(r[k]))), styles: { fontSize: 7.5, cellPadding: 3, overflow: 'linebreak' }, headStyles: { fillColor: [31, 111, 224] }, margin: { left: 40, right: 40 } });
     };
     pdf.setFontSize(18); pdf.setTextColor(29, 35, 64); pdf.text('SpendWise India: transactions', 40, 46);
     pdf.setFontSize(9); pdf.setTextColor(107, 111, 134);
