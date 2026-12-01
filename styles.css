@@ -495,3 +495,36 @@ td,th{font-family:var(--f-body)}
 .useseg{align-self:flex-start;flex-wrap:wrap}
 .useseg button{padding:8px 12px}
 .reserve .row .btn.small,.reserve .row{flex-wrap:wrap}
+
+/* where the income goes */
+.incsplit{display:flex;flex-direction:column;gap:10px;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:12px;box-shadow:var(--shadow)}
+.incsplit .label{color:var(--muted)}
+.ihead{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:2px 10px}
+.ihead small{color:var(--muted);font-size:.78rem}
+.ihead .label{color:var(--ink);font-weight:700}
+.isbar{display:flex;height:10px;border-radius:99px;overflow:hidden;background:var(--flap)}
+.isbar i{display:block;height:100%}
+.isbar .loan,.itile.loan .val{background:var(--orange);stroke:var(--orange)}
+.isbar .fixed,.itile.fixed .val{background:var(--purple);stroke:var(--purple)}
+.isbar .save,.itile.save .val{background:var(--green);stroke:var(--green)}
+.isbar .daily,.itile.daily .val{background:var(--blue);stroke:var(--blue)}
+.isbar .save.low,.itile.save.low .val{background:var(--over);stroke:var(--over)}
+.itiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.itile{display:flex;flex-direction:column;gap:6px;min-width:0;padding:10px;border-radius:12px;background:var(--paper);border:1px solid var(--line);color:var(--ink)}
+.it-top{display:flex;align-items:center;gap:8px;min-width:0}
+.itile>small{color:var(--muted);font-size:.74rem;line-height:1.35;overflow-wrap:anywhere}
+.itile.save.low>small{color:var(--over);font-weight:600}
+.itile.save.low{background:var(--over-soft);border-color:var(--over)}
+.it-tx{display:flex;flex-direction:column;gap:1px;min-width:0}
+.it-tx .label{font-size:.72rem;line-height:1.2}
+.it-tx b{font-variant-numeric:tabular-nums;font-size:1rem}
+.ring{width:46px;height:46px;flex:none}
+.ring .trk{fill:none;stroke:var(--line);stroke-width:4.5}
+.ring .val{fill:none;stroke-width:4.5;stroke-linecap:round}
+.ring .goal{stroke:var(--ink);stroke-width:1.6}
+.ring text{font-size:8.5px;font-weight:700;text-anchor:middle;fill:var(--ink);font-family:var(--f-body)}
+.ilow{margin:0;padding:10px 12px;border-radius:10px;background:var(--over-soft);color:var(--over);font-size:.85rem;line-height:1.4}
+.ilow b{color:var(--over)}
+@media (max-width:360px){.itiles{grid-template-columns:1fr}}
+.exready{display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:12px;background:var(--accent-soft);color:var(--ink)}
+.exready p{margin:0;overflow-wrap:anywhere}

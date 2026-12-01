@@ -269,6 +269,7 @@
     </div>
     <p class="quiet" id="ex-count"></p>
     <p id="ex-err" class="err" hidden></p>
+    <div id="ex-ready" class="exready" hidden><p><b id="ex-name"></b> is ready.</p><button id="ex-save" class="btn primary">Save or share the file</button></div>
     <div class="row"><button id="ex-xlsx" class="btn primary">Excel</button><button id="ex-pdf" class="btn">PDF</button><button class="btn ghost" data-close>Close</button></div>
   </div>
 </section>
@@ -365,6 +366,7 @@
     <div class="field"><label for="r-cap">Largest single override (₹)</label><input id="r-cap" type="number" inputmode="numeric" min="0" step="500"></div>
     <div class="field"><label for="r-fd">FD rate to compare savings plans with (% a year)</label><input id="r-fd" type="number" inputmode="decimal" min="0" max="20" step="0.05"></div>
     <div class="field"><label for="r-goal">Reserve goal (months of spending to keep aside)</label><input id="r-goal" type="number" inputmode="numeric" min="1" max="24" step="1"></div>
+    <div class="field"><label for="r-save">Savings goal (% of income to save and invest each month)</label><input id="r-save" type="number" inputmode="numeric" min="0" max="90" step="1"></div>
     <p id="rulesNote" class="quiet"></p>
     <p id="rulesMsg" class="ok" hidden></p>
     <button id="saveRules" class="btn" style="align-self:flex-start">Save rules</button>

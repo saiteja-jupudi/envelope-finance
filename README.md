@@ -57,3 +57,8 @@ is still matched by amount and date. The user can correct each one's kind; the c
 - **Downloads**: Excel (SheetJS) and PDF (jsPDF + autotable, in `vendor/`), made on the phone.
 - **Net worth** (Reserve + savings at amount invested − loans owed), **tax tracker** (Income-tax Act 2025: Sections 123, 124(3), 126;
   old regime only), **streaks and badges**.
+- **Where the income goes** (home screen): loans & EMIs, rent & other fixed, savings and everyday spending as % of income.
+  Savings below the agreed goal (Account → Rules, default 40%) turns red. Changing the goal needs the partner's approval;
+  solo, lowering it waits until next month.
+- **Download a month**: "Download <month>" on the month screen. On phones the file is made first, then "Save or share the file"
+  opens the share sheet (phones only allow it straight after a tap).

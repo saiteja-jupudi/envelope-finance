@@ -272,6 +272,7 @@ function renderMonth() {
       <div class="stile ${unalloc < 0 ? 'bad' : ''}"><span class="label">${unalloc < 0 ? 'Over-budgeted' : 'Unbudgeted'}</span><b>${fmt(Math.abs(unalloc))}</b><small>${unalloc < 0 ? 'Budget is more than the salary' : (s.salary ? Math.round(unalloc / s.salary * 100) + '% of salary, not in any envelope' : 'Not in any envelope')}</small></div>
       <div class="stile"><span class="label">Used from budget</span><b>${fmt(used)}</b><small>${usedPct}% used · ${fmt(Math.max(0, budgeted - used))} left</small></div>
     </div>
+    ${incomeTilesHTML(s, cur)}
     <div>
       <span class="splitbar" role="img" aria-label="Salary split: used ${fmt(used)}, still in envelopes ${fmt(Math.max(0, budgeted - used))}, unbudgeted ${fmt(Math.max(0, unalloc))}">
         <i class="u" style="width:${usedW}%"></i><i class="r" style="width:${restW}%"></i><i class="f" style="width:${freeW}%"></i>
@@ -284,7 +285,7 @@ function renderMonth() {
       <div><dt>Envelopes over limit</dt><dd class="${overN ? 'neg' : ''}">${overN} of ${s.spendEnv.length}</dd></div>
       <div><dt>Emergency overrides</dt><dd>${overridesUsed(cur)} of ${rules().overridesPerMonth}</dd></div>
     </dl>
-    <div class="row"><button class="btn" data-act="edit">Edit salary & envelopes</button><button class="btn" data-act="review">${cur < THIS ? 'Month review' : 'Plan next month'}</button></div>
+    <div class="row"><button class="btn" data-act="edit">Edit salary & envelopes</button><button class="btn" data-act="review">${cur < THIS ? 'Month review' : 'Plan next month'}</button><button class="btn" data-act="export-month">Download ${label(cur, true)}</button></div>
   </section>
   ${streakChips()}
   ${reserveHTML(cur)}
@@ -331,7 +332,7 @@ function approvalsHTML() {
     const mine = r.requestedBy === me.uid, isTxn = r.changes.some(c => c.kind === 'txn'), isRes = r.changes.some(c => c.kind === 'reserve');
     const lines = r.changes.map(describeChange).join('');
     h += `<div class="appr ${mine ? 'mine' : ''}">
-      <p class="who">${mine ? 'You asked ' + esc(partnerLabel()) : esc(cap(whoName(r.requestedBy))) + (isRes ? ' asks to use Reserve' : isTxn ? ' asks to change a logged entry' : r.changes.every(c => c.isNew) ? ' asks to add' : ' asks to raise')} · ${label(r.month, true)}</p>
+      <p class="who">${mine ? 'You asked ' + esc(partnerLabel()) : esc(cap(whoName(r.requestedBy))) + (isRes ? ' asks to use Reserve' : isTxn ? ' asks to change a logged entry' : r.changes.every(c => c.isNew) ? ' asks to add' : r.changes.every(c => c.kind === 'rule') ? ' asks to change a rule' : ' asks to raise')} · ${label(r.month, true)}</p>
       <ul>${lines}</ul>${r.reason ? `<p class="reason">“${esc(r.reason)}”</p>` : ''}
       <div class="row">${mine
         ? `<button class="btn small" data-act="rq-cancel" data-id="${esc(r.id)}">Withdraw request</button>`
@@ -356,7 +357,7 @@ function describeChange(c) {
     return `<li><b>Edit</b> ${esc(b.envelopeName || 'entry')} <span class="quiet">(${when})</span>: ${bits.join(' · ') || 'no change'}</li>`;
   }
   if (c.isNew) return `<li><b>New envelope: ${esc(c.name)}</b> <span class="mono">${fmt(c.to)}</span></li>`;
-  return `<li><b>${esc(c.name)}</b> <span class="mono">${fmtRule(c, c.from)} → ${fmtRule(c, c.to)}</span> <span class="up">+${fmtRule(c, c.to - c.from)}</span></li>`;
+  return `<li><b>${esc(c.name)}</b> <span class="mono">${fmtRule(c, c.from)} → ${fmtRule(c, c.to)}</span> ${c.to >= c.from ? `<span class="up">+${fmtRule(c, c.to - c.from)}</span>` : `<span class="quiet">−${fmtRule(c, c.from - c.to)}</span>`}</li>`;
 }
 
 // Applies an entry edit inside a batch: edit in place, delete, or move into the savings opening balance.
@@ -804,49 +805,56 @@ $('#plan-save').addEventListener('click', () => {
 });
 
 /* ---------- household rules ---------- */
-const DEFAULT_RULES = { miscThreshold: 500, overridesPerMonth: 2, overrideCap: 5000, fdRate: 6.25, reserveGoal: 6 };
+const DEFAULT_RULES = { miscThreshold: 500, overridesPerMonth: 2, overrideCap: 5000, fdRate: 6.25, reserveGoal: 6, savingsGoal: 40 };
 // A solo user's increase to the override rules waits until next month (rulesNext), so it can't be used to escape this month's limits.
 const rules = () => {
   const base = { ...DEFAULT_RULES, ...((household && household.rules) || {}) }, nx = household && household.rulesNext;
-  if (nx && nx.from && THIS >= nx.from) { for (const k of ['overridesPerMonth', 'overrideCap']) if (nx[k] != null) base[k] = nx[k]; }
+  if (nx && nx.from && THIS >= nx.from) { for (const k of ['overridesPerMonth', 'overrideCap', 'savingsGoal']) if (nx[k] != null) base[k] = nx[k]; }
   return base;
 };
-const RULE_NAMES = { overridesPerMonth: 'Emergency overrides per month', overrideCap: 'Largest single override' };
-function fmtRule(c, v) { return c.kind === 'rule' && c.key === 'overridesPerMonth' ? String(v) : fmt(v); }
+const RULE_NAMES = { overridesPerMonth: 'Emergency overrides per month', overrideCap: 'Largest single override', savingsGoal: 'Savings goal' };
+function fmtRule(c, v) { return c.kind === 'rule' && c.key === 'overridesPerMonth' ? String(v) : c.kind === 'rule' && c.key === 'savingsGoal' ? v + '% of income' : fmt(v); }
 // Overrides used in a month: over-limit spends plus mid-month limit raises (solo budgets).
 const overridesUsed = k => txns.filter(x => x.month === k && x.override).length + ((months[k] && months[k].limitOverrides) || []).length;
 const overridesLeft = k => Math.max(0, rules().overridesPerMonth - overridesUsed(k));
 
 function fillRules() {
   const r = rules();
-  $('#r-misc').value = r.miscThreshold; $('#r-ovr').value = r.overridesPerMonth; $('#r-cap').value = r.overrideCap; $('#r-fd').value = r.fdRate; $('#r-goal').value = r.reserveGoal;
+  $('#r-misc').value = r.miscThreshold; $('#r-ovr').value = r.overridesPerMonth; $('#r-cap').value = r.overrideCap; $('#r-fd').value = r.fdRate; $('#r-goal').value = r.reserveGoal; $('#r-save').value = r.savingsGoal;
   $('#rulesNote').textContent = partnerIds().length
-    ? `Raising the number or size of overrides needs ${partnerLabel()}’s approval. Lowering them applies at once.`
-    : 'An emergency override lets one spend go over an envelope’s limit, or raises a limit mid-month, with a reason. When none are left, limits stay as they are until next month. Raising these two numbers takes effect from next month; lowering them applies at once.';
+    ? `Raising the number or size of overrides, or changing the savings goal, needs ${partnerLabel()}’s approval. Lowering the overrides applies at once.`
+    : 'An emergency override lets one spend go over an envelope’s limit, or raises a limit mid-month, with a reason. When none are left, limits stay as they are until next month. Raising these two numbers, or lowering the savings goal, takes effect from next month; the other way applies at once.';
   const nx = household && household.rulesNext;
-  if (!partnerIds().length && nx && nx.from > THIS) $('#rulesNote').textContent += ` Changes waiting for ${label(nx.from)}: ${nx.overridesPerMonth} overrides a month, up to ${fmt(nx.overrideCap)} each.`;
+  if (!partnerIds().length && nx && nx.from > THIS) $('#rulesNote').textContent += ` Changes waiting for ${label(nx.from)}: ${nx.overridesPerMonth} overrides a month, up to ${fmt(nx.overrideCap)} each${nx.savingsGoal != null ? `, savings goal ${nx.savingsGoal}%` : ''}.`;
   msg($('#rulesMsg'), '');
 }
 $('#saveRules').addEventListener('click', () => {
   const cur0 = rules(), m = $('#rulesMsg');
-  const next = { miscThreshold: Math.round(+$('#r-misc').value), overridesPerMonth: Math.round(+$('#r-ovr').value), overrideCap: Math.round(+$('#r-cap').value), fdRate: Math.round(+$('#r-fd').value * 100) / 100, reserveGoal: Math.round(+$('#r-goal').value) };
+  const next = { miscThreshold: Math.round(+$('#r-misc').value), overridesPerMonth: Math.round(+$('#r-ovr').value), overrideCap: Math.round(+$('#r-cap').value), fdRate: Math.round(+$('#r-fd').value * 100) / 100, reserveGoal: Math.round(+$('#r-goal').value), savingsGoal: Math.round(+$('#r-save').value) };
+  if (!(next.savingsGoal >= 0 && next.savingsGoal <= 90)) return msg(m, 'Set the savings goal between 0 and 90% of income.');
   if (!(next.reserveGoal >= 1 && next.reserveGoal <= 24)) return msg(m, 'Set the Reserve goal between 1 and 24 months.');
   if (!(next.fdRate > 0 && next.fdRate < 20)) return msg(m, 'Enter an FD rate between 0 and 20%.');
   if (!(next.miscThreshold >= 0) || !(next.overridesPerMonth >= 0 && next.overridesPerMonth <= 10) || !(next.overrideCap >= 0)) return msg(m, 'Use whole numbers. Overrides can be 0 to 10 a month.');
-  const direct = { 'rules.miscThreshold': next.miscThreshold, 'rules.fdRate': next.fdRate, 'rules.reserveGoal': next.reserveGoal, 'rules.overridesPerMonth': cur0.overridesPerMonth, 'rules.overrideCap': cur0.overrideCap, rulesNext: null }, changes = [];
+  const direct = { 'rules.miscThreshold': next.miscThreshold, 'rules.fdRate': next.fdRate, 'rules.reserveGoal': next.reserveGoal, 'rules.overridesPerMonth': cur0.overridesPerMonth, 'rules.overrideCap': cur0.overrideCap, 'rules.savingsGoal': cur0.savingsGoal, rulesNext: null }, changes = [];
   let later = false;
   for (const k of ['overridesPerMonth', 'overrideCap']) {
     if (next[k] > cur0[k] && partnerIds().length) changes.push({ kind: 'rule', key: k, name: RULE_NAMES[k], from: cur0[k], to: next[k] });
     else if (next[k] > cur0[k]) later = true; // solo: increases wait until next month
     else direct['rules.' + k] = next[k];
   }
-  if (later) direct.rulesNext = { overridesPerMonth: Math.max(next.overridesPerMonth, 0), overrideCap: Math.max(next.overrideCap, 0), from: shiftKey(THIS, 1) };
+  // The savings goal is agreed together: any change needs the partner. Solo, lowering it waits until next month.
+  if (next.savingsGoal !== cur0.savingsGoal) {
+    if (partnerIds().length) changes.push({ kind: 'rule', key: 'savingsGoal', name: RULE_NAMES.savingsGoal, from: cur0.savingsGoal, to: next.savingsGoal });
+    else if (next.savingsGoal < cur0.savingsGoal) later = true;
+    else direct['rules.savingsGoal'] = next.savingsGoal;
+  }
+  if (later) direct.rulesNext = { overridesPerMonth: Math.max(next.overridesPerMonth, 0), overrideCap: Math.max(next.overrideCap, 0), savingsGoal: next.savingsGoal, from: shiftKey(THIS, 1) };
   const batch = writeBatch(fs);
   batch.update(hhRef(), direct);
   const now = Date.now();
   changes.forEach((c, i) => batch.set(doc(collection(fs, 'households', hid, 'requests')), { month: THIS, changes: [c], reason: '', status: 'pending', requestedBy: me.uid, requestedAt: now + i }));
   batch.commit().catch(x => { console.error(x); msg(m, 'Could not save the rules. Try again.'); });
-  msg(m, changes.length ? `Saved. The override increase is waiting for ${partnerLabel()} to approve.` : later ? `Saved. The higher override numbers start from ${label(shiftKey(THIS, 1))}.` : 'Rules saved.', true);
+  msg(m, changes.length ? `Saved. ${changes.length > 1 ? 'The changes are' : changes[0].key === 'savingsGoal' ? 'The new savings goal is' : 'The override increase is'} waiting for ${partnerLabel()} to approve.` : later ? `Saved. The change starts from ${label(shiftKey(THIS, 1))}.` : 'Rules saved.', true);
 });
 
 /* ---------- Scan & Pay ---------- */
@@ -1281,6 +1289,45 @@ function noSpendStreak() {
     const days = today - last; if (days >= 3 && (!best || days > best.days)) best = { days, name: e.name };
   }
   return best;
+}
+/* ---------- where the income goes: commitments vs savings vs everyday ---------- */
+// Commitments are payments that can't be cut this month: loan EMIs, and rent, maintenance, insurance, school fees.
+const sumLim = list => list.reduce((a, e) => a + (+e.limit || 0), 0);
+const OTHER_FIXED_RE = /rent|maintenance|insurance|premium|fees|school|tuition|society/i;
+function incomeSplit(s, k) {
+  const loans = (household && household.loans) || {}, income = s.salary + sumAmt(moves.filter(m => m.kind === 'in' && m.month === k));
+  const isLoan = e => LOAN_RE.test(e.name) || !!loans[e.id], isFixed = e => !isLoan(e) && OTHER_FIXED_RE.test(e.name);
+  const grp = list => ({ plan: sumLim(list), done: list.reduce((a, e) => a + (s.byEnv[e.id] || 0), 0), n: list.length, names: list.map(e => e.name) });
+  const loan = grp(s.spendEnv.filter(isLoan)), fixed = grp(s.spendEnv.filter(isFixed)), daily = grp(s.spendEnv.filter(e => !isLoan(e) && !isFixed(e))), save = grp(s.saveEnv);
+  // A closed month counts what was really saved; the current and later months count the plan.
+  const closed = k < THIS, saveAmt = closed ? save.done : save.plan;
+  return { income, loan, fixed, daily, save, closed, saveAmt, goal: rules().savingsGoal };
+}
+const pctOf = (v, inc) => inc > 0 ? Math.round(v / inc * 100) : 0;
+// A small ring: share of income, with an optional goal tick.
+function ring(p, cls, goal) {
+  const C = 2 * Math.PI * 15, f = Math.max(0, Math.min(100, p)) / 100;
+  const tick = goal ? (() => { const a = (goal / 100) * 2 * Math.PI - Math.PI / 2; return `<line class="goal" x1="${(18 + 11 * Math.cos(a)).toFixed(1)}" y1="${(18 + 11 * Math.sin(a)).toFixed(1)}" x2="${(18 + 19 * Math.cos(a)).toFixed(1)}" y2="${(18 + 19 * Math.sin(a)).toFixed(1)}"/>`; })() : '';
+  return `<svg class="ring ${cls}" viewBox="0 0 36 36" aria-hidden="true"><circle class="trk" cx="18" cy="18" r="15"/><circle class="val" cx="18" cy="18" r="15" stroke-dasharray="${(C * f).toFixed(2)} ${C.toFixed(2)}" transform="rotate(-90 18 18)"/>${tick}<text x="18" y="21.5">${p}%</text></svg>`;
+}
+function incomeTilesHTML(s, k) {
+  const x = incomeSplit(s, k), inc = x.income;
+  if (!inc) return '';
+  const pl = pctOf(x.loan.plan, inc), pf = pctOf(x.fixed.plan, inc), pd = pctOf(x.daily.plan, inc), ps = pctOf(x.saveAmt, inc), pc = pl + pf;
+  const low = x.goal > 0 && ps < x.goal, gap = Math.max(0, Math.round(inc * x.goal / 100 - x.saveAmt));
+  const free = Math.max(0, 100 - pl - pf - pd - pctOf(x.save.plan, inc));
+  const tile = (cls, lbl, p, amt, sub, goal) => `<div class="itile ${cls}"><div class="it-top">${ring(p, cls, goal)}<div class="it-tx"><span class="label">${lbl}</span><b>${fmt(amt)}</b></div></div><small>${sub}</small></div>`;
+  return `<div class="incsplit" aria-label="Where the income goes">
+    <div class="ihead"><span class="label">Where the income goes</span><small>${fmt(inc)} income · ${pc}% committed before any spend</small></div>
+    <span class="isbar" role="img" aria-label="Loans ${pl}%, other fixed ${pf}%, savings ${pctOf(x.save.plan, inc)}%, everyday ${pd}%"><i class="loan" style="width:${pl}%"></i><i class="fixed" style="width:${pf}%"></i><i class="save${low ? ' low' : ''}" style="width:${pctOf(x.save.plan, inc)}%"></i><i class="daily" style="width:${pd}%"></i></span>
+    <div class="itiles">
+      ${tile('loan', 'Loans &amp; EMIs', pl, x.loan.plan, x.loan.n ? `${esc(x.loan.names.slice(0, 2).join(', '))}${x.loan.n > 2 ? ' +' + (x.loan.n - 2) : ''}` : 'No loan envelopes')}
+      ${tile('fixed', 'Rent &amp; other fixed', pf, x.fixed.plan, x.fixed.n ? `${esc(x.fixed.names.slice(0, 2).join(', '))}${x.fixed.n > 2 ? ' +' + (x.fixed.n - 2) : ''}` : 'Rent, maintenance, insurance, fees')}
+      ${tile('save' + (low ? ' low' : ''), x.closed ? 'Saved &amp; invested' : 'Savings &amp; investments', ps, x.saveAmt, x.goal > 0 ? (low ? `Below the ${x.goal}% goal · ${fmt(gap)} short` : `Meets the ${x.goal}% goal`) : `${ps}% of income`, x.goal)}
+      ${tile('daily', 'Everyday spending', pd, x.daily.plan, free ? `Groceries, eating out and the rest · ${free}% not in any envelope` : 'Groceries, eating out and the rest')}
+    </div>
+    ${low ? `<p class="ilow" role="status"><b>Savings are low.</b> ${ps}% of income ${x.closed ? 'was saved' : 'is planned for savings'}, below the ${x.goal}% goal you agreed${partnerIds().length ? ' together' : ''}. Saving ${fmt(gap)} more a month would reach it.</p>` : ''}
+  </div>`;
 }
 function streakChips() {
   if (cur !== THIS) return '';
@@ -1949,16 +1996,19 @@ $('#rv-body').addEventListener('click', ev => {
 
 /* ---------- download transactions (Excel / PDF), made on this phone ---------- */
 const loadScript = src => new Promise((ok, bad) => { if (document.querySelector(`script[src="${src}"]`)) return ok(); const t = document.createElement('script'); t.src = src; t.onload = ok; t.onerror = () => bad(new Error('Could not load ' + src)); document.head.appendChild(t); });
-function openExport() {
+// k given: that one month is picked (the month screen's Download button); otherwise everything.
+function openExport(k) {
   const keys = allKeys(); if (!keys.length) { toast('Nothing logged yet.'); return; }
   const opts = keys.map(k => `<option value="${k}">${label(k, true)}</option>`).join('');
   $('#ex-from').innerHTML = opts; $('#ex-to').innerHTML = opts;
-  $('#ex-from').value = keys[0]; $('#ex-to').value = keys[keys.length - 1];
-  msg($('#ex-err'), ''); exportCount(); openSheet('exportSheet');
+  const one = k && keys.includes(k);
+  $('#ex-from').value = one ? k : keys[0]; $('#ex-to').value = one ? k : keys[keys.length - 1];
+  msg($('#ex-err'), ''); exReady = null; $('#ex-ready').hidden = true; exportCount(); openSheet('exportSheet');
 }
 function exportRange() { let a = $('#ex-from').value, b = $('#ex-to').value; if (a > b) [a, b] = [b, a]; return [a, b]; }
 function exportCount() { const [a, b] = exportRange(); const n = txns.filter(x => x.month >= a && x.month <= b).length + moves.filter(x => x.month >= a && x.month <= b).length; $('#ex-count').textContent = `${n} entr${n === 1 ? 'y' : 'ies'} from ${label(a)} to ${label(b)}.`; }
-$('#ex-from').addEventListener('change', exportCount); $('#ex-to').addEventListener('change', exportCount);
+const exChanged = () => { exReady = null; $('#ex-ready').hidden = true; exportCount(); };
+$('#ex-from').addEventListener('change', exChanged); $('#ex-to').addEventListener('change', exChanged);
 // Real names in files that may be shared (not "you").
 const who = u => (u && household && household.memberNames && household.memberNames[u]) || (u === (me && me.uid) ? myName() : '') || '';
 const envNameOf = x => { const pl = months[x.month]; const e = pl && pl.envelopes.find(v => v.id === x.envelopeId); return (e && e.name) || x.envelopeName || ''; };
@@ -1986,12 +2036,24 @@ function exportData(a, b) {
     'Reason': r.reason || '', 'Status': cap(r.status), 'Decided by': who(r.decidedBy), 'Decided on': r.decidedAt ? new Date(r.decidedAt).toISOString().slice(0, 10) : '' }));
   return { summary, tx, mv, lim, appr };
 }
+// Phones only open the share sheet straight after a tap, and making the file takes longer than that.
+// So on phones the file is made first and a second tap ("Save or share the file") hands it over.
+let exReady = null;
+const isPhone = /Android|iPhone|iPad/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function downloadBlob(name, blob) { const url = URL.createObjectURL(blob), aEl = document.createElement('a'); aEl.href = url; aEl.download = name; document.body.appendChild(aEl); aEl.click(); aEl.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000); }
 async function saveFile(name, blob) {
-  // Share sheet on phones that support sharing files (handy on iPhone), otherwise a normal download.
-  try { const file = new File([blob], name, { type: blob.type }); if (navigator.canShare && navigator.canShare({ files: [file] }) && /Android|iPhone|iPad/i.test(navigator.userAgent)) { await navigator.share({ files: [file], title: name }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
-  const url = URL.createObjectURL(blob), aEl = document.createElement('a'); aEl.href = url; aEl.download = name; document.body.appendChild(aEl); aEl.click(); aEl.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
+  if (!isPhone) { downloadBlob(name, blob); return; }
+  exReady = { name, blob }; $('#ex-name').textContent = name; $('#ex-ready').hidden = false; $('#ex-save').focus();
 }
-const fileBase = (a, b) => `SpendWise ${a === b ? a : a + ' to ' + b}`;
+$('#ex-save').addEventListener('click', async () => {
+  if (!exReady) return; const { name, blob } = exReady;
+  try {
+    const file = new File([blob], name, { type: blob.type });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); return; }
+  } catch (e) { if (e && e.name === 'AbortError') return; console.warn(e); }
+  downloadBlob(name, blob); // no file sharing here: a normal download (Android saves it to Downloads)
+});
+const fileBase = (a, b) => `SpendWise ${a === b ? label(a, true) : label(a, true) + ' to ' + label(b, true)}`.replace(/[^\w &.-]/g, '');
 $('#ex-xlsx').addEventListener('click', async () => {
   const [a, b] = exportRange(), btn = $('#ex-xlsx'); btn.disabled = true;
   try {
@@ -2033,6 +2095,7 @@ $('#ex-pdf').addEventListener('click', async () => {
 });
 $('#acctExport').addEventListener('click', () => { closeSheets(); openExport(); });
 
+
 /* ---------- events ---------- */
 $('#main').addEventListener('change', ev => {
   const t = ev.target.closest('[data-taxtag]'); if (!t) return;
@@ -2048,6 +2111,7 @@ $('#main').addEventListener('click', ev => {
   else if (a === 'stmt') openStmt();
   else if (a === 'money-in') openMoneyIn();
   else if (a === 'review') openReview(months[cur] ? cur : shiftKey(cur, -1));
+  else if (a === 'export-month') openExport(cur);
   else if (a === 'bank') openBank();
   else if (a === 'use-reserve') openUse();
   else if (a === 'mv-del') {
