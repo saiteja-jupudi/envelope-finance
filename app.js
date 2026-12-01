@@ -264,20 +264,30 @@ function renderMonth() {
   const budgeted = s.budget + s.saveTarget, used = s.total, usedPct = budgeted ? Math.round(used / budgeted * 100) : 0;
   const sal = Math.max(s.salary, budgeted, used, 1);
   const seg = v => Math.max(0, v) / sal * 100;
-  const usedW = seg(Math.min(used, budgeted)), restW = seg(budgeted - Math.min(used, budgeted)), freeW = seg(unalloc);
+  const usedW = seg(Math.min(used, budgeted)), restW = seg(budgeted - Math.min(used, budgeted)), freeW = seg(s.salary - Math.max(budgeted, used)), overW = seg(used - budgeted);
+  // Money spent beyond the budget comes out of the unbudgeted part of the salary, so show what is really left.
+  const spendOver = Math.max(0, s.spent - s.budget), extraSaved = Math.max(0, s.saved - s.saveTarget), beyond = Math.max(0, used - budgeted);
+  const freeLeft = s.salary - Math.max(budgeted, used);
+  const unbudgetedTile = unalloc < 0
+    ? `<div class="stile bad"><span class="label">Over-budgeted</span><b>${fmt(-unalloc)}</b><small>Budget is more than the salary${beyond ? ` · ${fmt(beyond)} more used on top` : ''}</small></div>`
+    : beyond === 0
+      ? `<div class="stile"><span class="label">Unbudgeted</span><b>${fmt(unalloc)}</b><small>${s.salary ? Math.round(unalloc / s.salary * 100) + '% of salary, not in any envelope' : 'Not in any envelope'}</small></div>`
+      : freeLeft >= 0
+        ? `<div class="stile warn"><span class="label">Unbudgeted left</span><b>${fmt(freeLeft)}</b><small>Was ${fmt(unalloc)} · ${fmt(beyond)} used by spends over the budget</small></div>`
+        : `<div class="stile bad"><span class="label">Over the salary</span><b>${fmt(-freeLeft)}</b><small>All ${fmt(unalloc)} unbudgeted is used, and ${fmt(-freeLeft)} more</small></div>`;
   let html = approvalsHTML() + `<section class="summary">
     <div class="stiles">
       <div class="stile"><span class="label">Total salary</span><b>${fmt(s.salary)}</b><small>${label(cur, true)}</small></div>
       <div class="stile"><span class="label">Budgeted</span><b>${fmt(budgeted)}</b><small>Spending ${fmt(s.budget)} · Saving ${fmt(s.saveTarget)}</small></div>
-      <div class="stile ${unalloc < 0 ? 'bad' : ''}"><span class="label">${unalloc < 0 ? 'Over-budgeted' : 'Unbudgeted'}</span><b>${fmt(Math.abs(unalloc))}</b><small>${unalloc < 0 ? 'Budget is more than the salary' : (s.salary ? Math.round(unalloc / s.salary * 100) + '% of salary, not in any envelope' : 'Not in any envelope')}</small></div>
-      <div class="stile"><span class="label">Used from budget</span><b>${fmt(used)}</b><small>${usedPct}% used · ${fmt(Math.max(0, budgeted - used))} left</small></div>
+      ${unbudgetedTile}
+      <div class="stile ${spendOver > 0 ? 'bad' : ''}"><span class="label">Used from budget</span><b>${fmt(used)}</b><small>${usedPct}% used · ${used <= budgeted ? `${fmt(budgeted - used)} left` : [spendOver > 0 ? `${fmt(spendOver)} over the spending budget` : '', extraSaved > 0 ? `${fmt(extraSaved)} extra saved` : ''].filter(Boolean).join(' · ')}</small></div>
     </div>
     ${incomeTilesHTML(s, cur)}
     <div>
-      <span class="splitbar" role="img" aria-label="Salary split: used ${fmt(used)}, still in envelopes ${fmt(Math.max(0, budgeted - used))}, unbudgeted ${fmt(Math.max(0, unalloc))}">
-        <i class="u" style="width:${usedW}%"></i><i class="r" style="width:${restW}%"></i><i class="f" style="width:${freeW}%"></i>
+      <span class="splitbar" role="img" aria-label="Salary split: used ${fmt(used)}, still in envelopes ${fmt(Math.max(0, budgeted - used))}, over budget ${fmt(beyond)}, unbudgeted left ${fmt(Math.max(0, freeLeft))}">
+        <i class="u" style="width:${usedW}%"></i><i class="o" style="width:${overW}%"></i><i class="r" style="width:${restW}%"></i><i class="f" style="width:${freeW}%"></i>
       </span>
-      <p class="legend2"><span><i class="u"></i>Used ${fmt(used)}</span><span><i class="r"></i>Still in envelopes ${fmt(Math.max(0, budgeted - used))}</span><span><i class="f"></i>Unbudgeted ${fmt(Math.max(0, unalloc))}</span></p>
+      <p class="legend2"><span><i class="u"></i>Used within budget ${fmt(Math.min(used, budgeted))}</span>${beyond ? `<span><i class="o"></i>Over budget ${fmt(beyond)}</span>` : `<span><i class="r"></i>Still in envelopes ${fmt(budgeted - used)}</span>`}<span><i class="f"></i>Unbudgeted left ${fmt(Math.max(0, freeLeft))}</span></p>
       <p class="pacenote">Spending: ${fmt(s.spent)} of ${fmt(s.budget)} · Saved &amp; invested: ${fmt(s.saved)} of ${fmt(s.saveTarget)}</p>
       <p class="pacenote">${paceTxt}</p>
     </div>
@@ -1303,9 +1313,11 @@ const OTHER_FIXED_RE = /rent|maintenance|insurance|premium|fees|school|tuition|s
 function incomeSplit(s, k) {
   const loans = (household && household.loans) || {}, income = s.salary + sumAmt(moves.filter(m => m.kind === 'in' && m.month === k));
   const isLoan = e => LOAN_RE.test(e.name) || !!loans[e.id], isFixed = e => !isLoan(e) && OTHER_FIXED_RE.test(e.name);
-  const grp = list => ({ plan: sumLim(list), done: list.reduce((a, e) => a + (s.byEnv[e.id] || 0), 0), n: list.length, names: list.map(e => e.name) });
+  const grp = list => ({ plan: sumLim(list), done: list.reduce((a, e) => a + (s.byEnv[e.id] || 0), 0), n: list.length, names: list.map(e => e.name), items: list.map(e => ({ name: e.name, plan: +e.limit || 0, done: s.byEnv[e.id] || 0 })) });
   const sp = s.spendEnv.filter(e => !countsForGoal(e));
   const loan = grp(sp.filter(isLoan)), fixed = grp(sp.filter(isFixed)), daily = grp(sp.filter(e => !isLoan(e) && !isFixed(e)));
+  // Spends logged without an envelope are everyday spending too.
+  if (s.unplanned) { daily.done += s.unplanned; daily.items.push({ name: 'Not in any envelope', plan: 0, done: s.unplanned }); daily.n++; }
   const save = grp(s.env.filter(countsForGoal)), aside = grp(s.saveEnv.filter(e => !countsForGoal(e)));
   // A closed month counts what was really saved; the current and later months count the plan.
   const closed = k < THIS, saveAmt = closed ? save.done : save.plan, goal = rules().savingsGoal;
@@ -1329,23 +1341,31 @@ function ring(p, cls, goal) {
 function incomeTilesHTML(s, k) {
   const x = incomeSplit(s, k), inc = x.income;
   if (!inc) return '';
-  const pl = pctOf(x.loan.plan, inc), pf = pctOf(x.fixed.plan, inc), pd = pctOf(x.daily.plan, inc), ps = pctOf(x.saveAmt, inc), pc = pl + pf;
+  const amt = g => x.closed ? g.done : g.plan;
+  const pl = pctOf(amt(x.loan), inc), pf = pctOf(amt(x.fixed), inc), pd = pctOf(amt(x.daily), inc), ps = pctOf(x.saveAmt, inc), pc = pl + pf;
+  // Names on a tile: the first two, and a tap on "+N more" opens the full list with amounts.
+  const names = (g, empty) => {
+    if (!g.n) return `<small>${empty}</small>`;
+    const first = esc(g.names.slice(0, 2).join(', '));
+    const list = `<ul>${g.items.map(i => `<li><span>${esc(i.name)}</span><b>${fmt(x.closed ? i.done : i.plan)}</b></li>`).join('')}<li class="tot"><span>Total${x.closed ? ' paid' : ' planned'}</span><b>${fmt(amt(g))}</b></li></ul>`;
+    return `<details class="inames"><summary>${first}${g.n > 2 ? ` <u>+${g.n - 2} more</u>` : ' <u>· amounts</u>'}</summary>${list}</details>`;
+  };
   const low = x.goal > 0 && ps < x.goal, gap = Math.max(0, Math.round(inc * x.goal / 100 - x.saveAmt));
-  const free = Math.max(0, 100 - pl - pf - pd - pctOf(x.save.plan, inc) - pctOf(x.aside.plan, inc));
+  const free = x.closed ? 0 : Math.max(0, 100 - pl - pf - pd - pctOf(x.save.plan, inc) - pctOf(x.aside.plan, inc));
   const track = !x.closed && cur === THIS && x.goal > 0 ? `<div class="goalstrip ${x.projPct < x.goal ? 'low' : 'ok'}">
       <div><span class="label">On track for</span><b>${x.projPct}%</b><small>goal ${x.goal}%${x.over > 0 ? ` · spending pace is ${fmt(x.over)} over plan` : ''}</small></div>
       <div><span class="label">Safe to spend today</span><b>${fmt(Math.floor(x.safeToday))}</b><small>everyday envelopes, ${x.daysLeft} day${x.daysLeft > 1 ? 's' : ''} left</small></div>
     </div>` : '';
   const redMonth = x.goal > 0 && x.overrides > 0 && (x.closed ? ps < x.goal : x.projPct < x.goal);
-  const tile = (cls, lbl, p, amt, sub, goal) => `<div class="itile ${cls}"><div class="it-top">${ring(p, cls, goal)}<div class="it-tx"><span class="label">${lbl}</span><b>${fmt(amt)}</b></div></div><small>${sub}</small></div>`;
+  const tile = (cls, lbl, p, v, sub, goal, list) => `<div class="itile ${cls}"><div class="it-top">${ring(p, cls, goal)}<div class="it-tx"><span class="label">${lbl}</span><b>${fmt(v)}</b></div></div>${sub ? `<small>${sub}</small>` : ''}${list || ''}</div>`;
   return `<div class="incsplit" aria-label="Where the income goes">
     <div class="ihead"><span class="label">Where the income goes</span><small>${fmt(inc)} income · ${pc}% committed before any spend · savings = chits, RDs, gold, MFs, NPS</small></div>
-    <span class="isbar" role="img" aria-label="Loans ${pl}%, other fixed ${pf}%, savings ${pctOf(x.save.plan, inc)}%, everyday ${pd}%"><i class="loan" style="width:${pl}%"></i><i class="fixed" style="width:${pf}%"></i><i class="save${low ? ' low' : ''}" style="width:${pctOf(x.save.plan, inc)}%"></i><i class="daily" style="width:${pd}%"></i></span>
+    <span class="isbar" role="img" aria-label="Loans ${pl}%, other fixed ${pf}%, savings ${ps}%, everyday ${pd}%"><i class="loan" style="width:${pl}%"></i><i class="fixed" style="width:${pf}%"></i><i class="save${low ? ' low' : ''}" style="width:${ps}%"></i><i class="daily" style="width:${pd}%"></i></span>
     <div class="itiles">
-      ${tile('loan', 'Loans &amp; EMIs', pl, x.loan.plan, x.loan.n ? `${esc(x.loan.names.slice(0, 2).join(', '))}${x.loan.n > 2 ? ' +' + (x.loan.n - 2) : ''}` : 'No loan envelopes')}
-      ${tile('fixed', 'Rent &amp; other fixed', pf, x.fixed.plan, x.fixed.n ? `${esc(x.fixed.names.slice(0, 2).join(', '))}${x.fixed.n > 2 ? ' +' + (x.fixed.n - 2) : ''}` : 'Rent, maintenance, insurance, fees')}
-      ${tile('save' + (low ? ' low' : ''), x.closed ? 'Saved &amp; invested' : 'Savings &amp; investments', ps, x.saveAmt, (x.goal > 0 ? (low ? `Below the ${x.goal}% goal · ${fmt(gap)} short` : `Meets the ${x.goal}% goal`) : `${ps}% of income`) + (x.aside.plan ? ` · ${fmt(x.aside.plan)} set aside not counted` : ''), x.goal)}
-      ${tile('daily', 'Everyday spending', pd, x.daily.plan, free ? `Groceries, eating out and the rest · ${free}% not in any envelope` : 'Groceries, eating out and the rest')}
+      ${tile('loan', x.closed ? 'Loans &amp; EMIs paid' : 'Loans &amp; EMIs', pl, amt(x.loan), '', 0, names(x.loan, 'No loan envelopes'))}
+      ${tile('fixed', 'Rent &amp; other fixed', pf, amt(x.fixed), '', 0, names(x.fixed, 'Rent, maintenance, insurance, fees'))}
+      ${tile('save' + (low ? ' low' : ''), x.closed ? 'Saved &amp; invested' : 'Savings &amp; investments', ps, x.saveAmt, (x.goal > 0 ? (low ? `Below the ${x.goal}% goal · ${fmt(gap)} short` : `Meets the ${x.goal}% goal`) : `${ps}% of income`) + (x.aside.plan ? ` · ${fmt(x.aside.plan)} set aside not counted` : ''), x.goal, names(x.save, 'No chit, RD, gold, MF or NPS envelope'))}
+      ${tile('daily', x.closed ? 'Everyday spent' : 'Everyday spending', pd, amt(x.daily), free ? `${free}% of income not in any envelope` : (x.closed && x.daily.done > x.daily.plan ? `${fmt(x.daily.done - x.daily.plan)} over the ${fmt(x.daily.plan)} planned` : ''), 0, names(x.daily, 'Groceries, eating out and the rest'))}
     </div>
     ${track}
     ${redMonth ? `<p class="ilow" role="status"><b>Overrides broke the goal this month.</b> ${x.overrides} override${x.overrides > 1 ? 's or broken limits' : ' or broken limit'} logged; ${x.closed ? 'savings ended' : 'savings are heading'} below ${x.goal}%.</p>` : ''}
