@@ -1310,17 +1310,20 @@ const sumLim = list => list.reduce((a, e) => a + (+e.limit || 0), 0);
 // What counts towards the savings goal: only chits, RDs, gold, mutual funds and NPS (agreed 1 Dec 2026).
 // Other savings envelopes (trips fund, yearly payments) are set-aside money, not savings. Loans never count.
 const GOAL_SAVE_RE = /chit|\brd\b|recurring|gold|jewel|\bmfs?\b|mutual|\bsips?\b|\bnps\b/i;
-const countsForGoal = e => !!e && GOAL_SAVE_RE.test(e.name || '') && !/loan|\bemi\b/i.test(e.name || '');
+// RDs and funds kept for known bills (trips, insurance, car AMC, yearly costs) are money put aside, not savings (1 Dec 2026).
+const SET_ASIDE_RE = /travel|trip|tour|holiday|vacation|\bother\b|insurance|premium|\bamc\b|service|maintenance|yearly|annual|festival|gift|emergency|repair|bills?\b/i;
+const countsForGoal = e => !!e && GOAL_SAVE_RE.test(e.name || '') && !/loan|\bemi\b/i.test(e.name || '') && !SET_ASIDE_RE.test(e.name || '');
+const isSetAside = e => !!e && !countsForGoal(e) && (isSave(e) || (GOAL_SAVE_RE.test(e.name || '') && SET_ASIDE_RE.test(e.name || '') && !/loan|\bemi\b/i.test(e.name || '')));
 const OTHER_FIXED_RE = /rent|maintenance|insurance|premium|fees|school|tuition|society|\bmaid\b|\bcook\b|\bdriver\b|nanny/i;
 function incomeSplit(s, k) {
   const loans = (household && household.loans) || {}, income = s.salary + sumAmt(moves.filter(m => m.kind === 'in' && m.month === k));
   const isLoan = e => LOAN_RE.test(e.name) || !!loans[e.id], isFixed = e => !isLoan(e) && OTHER_FIXED_RE.test(e.name);
   const grp = list => ({ plan: sumLim(list), done: list.reduce((a, e) => a + (s.byEnv[e.id] || 0), 0), n: list.length, names: list.map(e => e.name), items: list.map(e => ({ name: e.name, plan: +e.limit || 0, done: s.byEnv[e.id] || 0 })) });
-  const sp = s.spendEnv.filter(e => !countsForGoal(e));
+  const sp = s.spendEnv.filter(e => !countsForGoal(e) && !isSetAside(e));
   const loan = grp(sp.filter(isLoan)), fixed = grp(sp.filter(isFixed)), daily = grp(sp.filter(e => !isLoan(e) && !isFixed(e)));
   // Spends logged without an envelope are everyday spending too.
   if (s.unplanned) { daily.done += s.unplanned; daily.items.push({ name: 'Not in any envelope', plan: 0, done: s.unplanned }); daily.n++; }
-  const save = grp(s.env.filter(countsForGoal)), aside = grp(s.saveEnv.filter(e => !countsForGoal(e)));
+  const save = grp(s.env.filter(countsForGoal)), aside = grp(s.env.filter(isSetAside));
   // A closed month counts what was really saved; the current and later months count the plan.
   const closed = k < THIS, saveAmt = closed ? save.done : save.plan, goal = rules().savingsGoal;
   // On track: overspending (projected from the pace so far) eats unallocated money first, then savings.
@@ -1361,12 +1364,12 @@ function incomeTilesHTML(s, k) {
   const redMonth = x.goal > 0 && x.overrides > 0 && (x.closed ? ps < x.goal : x.projPct < x.goal);
   const tile = (cls, lbl, p, v, sub, goal, list) => `<div class="itile ${cls}"><div class="it-top">${ring(p, cls, goal)}<div class="it-tx"><span class="label">${lbl}</span><b>${fmt(v)}</b></div></div>${sub ? `<small>${sub}</small>` : ''}${list || ''}</div>`;
   return `<div class="incsplit" aria-label="Where the income goes">
-    <div class="ihead"><span class="label">Where the income goes</span><small>${fmt(inc)} income · ${pc}% committed before any spend · savings = chits, RDs, gold, MFs, NPS</small></div>
+    <div class="ihead"><span class="label">Where the income goes</span><small>${fmt(inc)} income · ${pc}% committed before any spend · savings = chits, RDs, gold, MFs, NPS (not funds for trips or bills)</small></div>
     <span class="isbar" role="img" aria-label="Loans ${pl}%, other fixed ${pf}%, savings ${ps}%, everyday ${pd}%"><i class="loan" style="width:${pl}%"></i><i class="fixed" style="width:${pf}%"></i><i class="save${low ? ' low' : ''}" style="width:${ps}%"></i><i class="daily" style="width:${pd}%"></i></span>
     <div class="itiles">
       ${tile('loan', x.closed ? 'Loans &amp; EMIs paid' : 'Loans &amp; EMIs', pl, amt(x.loan), '', 0, names(x.loan, 'No loan envelopes'))}
       ${tile('fixed', 'Rent &amp; other fixed', pf, amt(x.fixed), '', 0, names(x.fixed, 'Rent, maintenance, insurance, fees'))}
-      ${tile('save' + (low ? ' low' : ''), x.closed ? 'Saved &amp; invested' : 'Savings &amp; investments', ps, x.saveAmt, (x.goal > 0 ? (low ? `Below the ${x.goal}% goal · ${fmt(gap)} short` : `Meets the ${x.goal}% goal`) : `${ps}% of income`) + (x.aside.plan ? ` · ${fmt(x.aside.plan)} set aside not counted` : ''), x.goal, names(x.save, 'No chit, RD, gold, MF or NPS envelope'))}
+      ${tile('save' + (low ? ' low' : ''), x.closed ? 'Saved &amp; invested' : 'Savings &amp; investments', ps, x.saveAmt, (x.goal > 0 ? (low ? `Below the ${x.goal}% goal · ${fmt(gap)} short` : `Meets the ${x.goal}% goal`) : `${ps}% of income`) + (amt(x.aside) ? ` · ${fmt(amt(x.aside))} ${x.closed ? 'paid from' : 'into'} funds for trips &amp; bills, not counted` : ''), x.goal, names(x.save, 'No chit, RD, gold, MF or NPS envelope'))}
       ${tile('daily', x.closed ? 'Everyday spent' : 'Everyday spending', pd, amt(x.daily), free ? `${free}% of income not in any envelope` : (x.closed && x.daily.done > x.daily.plan ? `${fmt(x.daily.done - x.daily.plan)} over the ${fmt(x.daily.plan)} planned` : ''), 0, names(x.daily, 'Groceries, eating out and the rest'))}
     </div>
     ${track}
@@ -2121,7 +2124,7 @@ function goalCardHTML(r) {
   const ok = t.gap <= 0, sv = reviewSaves(r).filter(x => x.counts);
   const meter = `<div class="gmeter" role="img" aria-label="Planned savings ${t.gpct}% of income, goal ${t.goal}%"><i style="width:${Math.min(100, t.gpct)}%"></i><b style="left:${Math.min(100, t.goal)}%"></b></div>`;
   let h = `<div class="goalcard ${ok ? 'ok' : 'low'}"><div class="ghead"><div><span class="label">Savings goal</span><b>${t.goal}% · ${fmt(t.target)}</b></div><div class="gnow"><span class="label">Planned</span><b>${t.gpct}%</b><small>${fmt(t.goalSave)}</small></div></div>${meter}
-    <p class="gnote">Counts chits, RDs, gold, MFs and NPS only${t.aside ? `. ${fmt(t.aside)} of set-aside funds is not counted` : ''}.${partnerIds().length ? ' The goal is agreed with your partner.' : ''}</p>`;
+    <p class="gnote">Counts chits, RDs, gold, MFs and NPS only, not funds for trips or bills${t.aside ? `. ${fmt(t.aside)} of set-aside funds is not counted` : ''}.${partnerIds().length ? ' The goal is agreed with your partner.' : ''}</p>`;
   if (ok) { h += `<p class="gok">✓ The plan meets the goal${t.unalloc > 0 ? ` with ${fmt(t.unalloc)} not in any envelope` : ''}.</p>`; }
   else {
     // Step 1: money not in any envelope goes to savings.
@@ -2177,7 +2180,7 @@ function renderReview() {
       if (p.outMis > 0) chips.push(chip(`−${fmt(p.outMis)} moved out`));
       if (p.aside > 0) chips.push(chip(`−${fmt(p.aside)} set aside`, 'aside'));
       if (p.moved > 0) chips.push(chip(`−${fmt(p.moved)} to a new envelope`));
-    } else if (x.kind === 'save') { chips.push(chip('Counts as saving', 'save')); if (p.aside > 0) chips.push(chip(`−${fmt(p.aside)} of spends moved out`)); }
+    } else if (x.kind === 'save') { chips.push(countsForGoal(x) ? chip('Counts as saving', 'save') : chip('Fund for trips & bills · not counted')); if (p.aside > 0) chips.push(chip(`−${fmt(p.aside)} of spends moved out`)); }
     else if (x.kind === 'event') chips.push(chip(`${fmt(p.total)} in all${p.days ? ` · ${p.days} days` : ''}`, 'aside'));
     const tag = x.oneOff ? '<span class="rtag ev">One-off</span>' : x.toSave ? '<span class="rtag sv">→ Saving</span>' : '';
     return `<div class="rvc${x.keep ? '' : ' off'} k-${x.kind}">
