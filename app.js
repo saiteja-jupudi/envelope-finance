@@ -250,8 +250,8 @@ function renderMonth() {
     const prev = prevPlanKey(cur);
     main.innerHTML = approvalsHTML() + `<div class="empty"><h2>No envelopes for ${label(cur)} yet</h2>
       <p>When salary comes in, enter it and set a limit for each envelope. Then log each spend against an envelope and the balances update straight away${partnerIds().length ? ' on every phone sharing this budget' : ''}.</p>
-      <div class="row">${prev ? `<button class="btn primary" data-act="copy" data-k="${prev}">Copy ${label(prev, true)} envelopes</button>` : ''}<button class="btn ${prev ? '' : 'primary'}" data-act="fresh">${prev ? 'Start from scratch' : 'Set up envelopes'}</button></div>
-      ${prev ? `<button class="link" data-act="review">Plan ${label(cur, true)} from a review of ${label(prev, true)}</button>` : ''}
+      ${prev ? `<button class="btn primary wide" data-act="review">Create envelopes based on past transactions</button>` : ''}
+      <div class="row">${prev ? `<button class="btn" data-act="copy" data-k="${prev}">Copy ${label(prev, true)} envelopes</button>` : ''}<button class="btn ${prev ? '' : 'primary'}" data-act="fresh">${prev ? 'Start from scratch' : 'Set up envelopes'}</button></div>
       <button class="link" data-act="stmt">Not sure how much to put in each? Get suggestions from a bank statement</button>
     </div>${s.t.length ? ledgerHTML(s) : ''}`;
     return;
@@ -738,7 +738,9 @@ function renderPlanRows() {
 function updateAlloc() {
   const sal = +$('#plan-salary').value || 0, sum = list => list.reduce((a, e) => a + (+e.limit || 0), 0);
   const spend = sum(planDraft.envelopes.filter(e => !isSave(e))), save = sum(planDraft.envelopes.filter(isSave)), rem = sal - spend - save;
-  $('#plan-alloc').innerHTML = `Spending <b>${fmt(spend)}</b> · Saving <b class="pos">${fmt(save)}</b> of <b>${fmt(sal)}</b> · ${rem >= 0 ? 'Unallocated' : 'Over-allocated by'} <b class="${rem < 0 ? 'neg' : ''}">${fmt(Math.abs(rem))}</b>`;
+  const goal = rules().savingsGoal, gs = sum(planDraft.envelopes.filter(countsForGoal)), gp = sal ? Math.round(gs / sal * 1000) / 10 : 0;
+  $('#plan-alloc').innerHTML = `Spending <b>${fmt(spend)}</b> · Saving <b class="pos">${fmt(save)}</b> of <b>${fmt(sal)}</b> · ${rem >= 0 ? 'Unallocated' : 'Over-allocated by'} <b class="${rem < 0 ? 'neg' : ''}">${fmt(Math.abs(rem))}</b>`
+    + (goal > 0 && sal ? `<span class="goalline ${gp < goal ? 'low' : 'ok'}">${gp < goal ? `Savings goal: ${gp}% of ${goal}%. ${fmt(Math.round(sal * goal / 100 - gs))} more into chits, RDs, gold, MFs or NPS would reach it.` : `Savings goal met: ${gp}% (goal ${goal}%).`}</span>` : '');
 }
 $('#plan-rows').addEventListener('input', ev => { const t = ev.target; if (t.dataset.i == null) return; planDraft.envelopes[+t.dataset.i][t.dataset.f] = t.value; updateAlloc(); });
 $('#plan-rows').addEventListener('click', ev => {
@@ -1293,15 +1295,29 @@ function noSpendStreak() {
 /* ---------- where the income goes: commitments vs savings vs everyday ---------- */
 // Commitments are payments that can't be cut this month: loan EMIs, and rent, maintenance, insurance, school fees.
 const sumLim = list => list.reduce((a, e) => a + (+e.limit || 0), 0);
-const OTHER_FIXED_RE = /rent|maintenance|insurance|premium|fees|school|tuition|society/i;
+// What counts towards the savings goal: only chits, RDs, gold, mutual funds and NPS (agreed 1 Dec 2026).
+// Other savings envelopes (trips fund, yearly payments) are set-aside money, not savings. Loans never count.
+const GOAL_SAVE_RE = /chit|\brd\b|recurring|gold|jewel|\bmfs?\b|mutual|\bsips?\b|\bnps\b/i;
+const countsForGoal = e => !!e && GOAL_SAVE_RE.test(e.name || '') && !/loan|\bemi\b/i.test(e.name || '');
+const OTHER_FIXED_RE = /rent|maintenance|insurance|premium|fees|school|tuition|society|\bmaid\b|\bcook\b|\bdriver\b|nanny/i;
 function incomeSplit(s, k) {
   const loans = (household && household.loans) || {}, income = s.salary + sumAmt(moves.filter(m => m.kind === 'in' && m.month === k));
   const isLoan = e => LOAN_RE.test(e.name) || !!loans[e.id], isFixed = e => !isLoan(e) && OTHER_FIXED_RE.test(e.name);
   const grp = list => ({ plan: sumLim(list), done: list.reduce((a, e) => a + (s.byEnv[e.id] || 0), 0), n: list.length, names: list.map(e => e.name) });
-  const loan = grp(s.spendEnv.filter(isLoan)), fixed = grp(s.spendEnv.filter(isFixed)), daily = grp(s.spendEnv.filter(e => !isLoan(e) && !isFixed(e))), save = grp(s.saveEnv);
+  const sp = s.spendEnv.filter(e => !countsForGoal(e));
+  const loan = grp(sp.filter(isLoan)), fixed = grp(sp.filter(isFixed)), daily = grp(sp.filter(e => !isLoan(e) && !isFixed(e)));
+  const save = grp(s.env.filter(countsForGoal)), aside = grp(s.saveEnv.filter(e => !countsForGoal(e)));
   // A closed month counts what was really saved; the current and later months count the plan.
-  const closed = k < THIS, saveAmt = closed ? save.done : save.plan;
-  return { income, loan, fixed, daily, save, closed, saveAmt, goal: rules().savingsGoal };
+  const closed = k < THIS, saveAmt = closed ? save.done : save.plan, goal = rules().savingsGoal;
+  // On track: overspending (projected from the pace so far) eats unallocated money first, then savings.
+  const frac = dayFrac(k), unalloc = Math.max(0, income - loan.plan - fixed.plan - daily.plan - save.plan - aside.plan);
+  const projDaily = k < THIS ? daily.done : frac >= 0.2 ? Math.max(daily.done, daily.done / frac) : Math.max(daily.done, daily.plan);
+  const over = Math.max(0, projDaily - daily.plan) + Math.max(0, loan.done - loan.plan) + Math.max(0, fixed.done - fixed.plan);
+  const projSave = closed ? save.done : Math.max(0, save.plan - Math.max(0, over - unalloc));
+  const daysLeft = k === THIS ? daysIn(k) - new Date().getDate() + 1 : 0;
+  const safeToday = daysLeft ? Math.max(0, daily.plan - daily.done) / daysLeft : 0;
+  const overrides = s.t.filter(x => x.override || x.breach).length;
+  return { income, loan, fixed, daily, save, aside, closed, saveAmt, goal, projSave, projPct: income ? Math.round(projSave / income * 1000) / 10 : 0, over, unalloc, safeToday, daysLeft, overrides };
 }
 const pctOf = (v, inc) => inc > 0 ? Math.round(v / inc * 100) : 0;
 // A small ring: share of income, with an optional goal tick.
@@ -1315,17 +1331,24 @@ function incomeTilesHTML(s, k) {
   if (!inc) return '';
   const pl = pctOf(x.loan.plan, inc), pf = pctOf(x.fixed.plan, inc), pd = pctOf(x.daily.plan, inc), ps = pctOf(x.saveAmt, inc), pc = pl + pf;
   const low = x.goal > 0 && ps < x.goal, gap = Math.max(0, Math.round(inc * x.goal / 100 - x.saveAmt));
-  const free = Math.max(0, 100 - pl - pf - pd - pctOf(x.save.plan, inc));
+  const free = Math.max(0, 100 - pl - pf - pd - pctOf(x.save.plan, inc) - pctOf(x.aside.plan, inc));
+  const track = !x.closed && cur === THIS && x.goal > 0 ? `<div class="goalstrip ${x.projPct < x.goal ? 'low' : 'ok'}">
+      <div><span class="label">On track for</span><b>${x.projPct}%</b><small>goal ${x.goal}%${x.over > 0 ? ` · spending pace is ${fmt(x.over)} over plan` : ''}</small></div>
+      <div><span class="label">Safe to spend today</span><b>${fmt(Math.floor(x.safeToday))}</b><small>everyday envelopes, ${x.daysLeft} day${x.daysLeft > 1 ? 's' : ''} left</small></div>
+    </div>` : '';
+  const redMonth = x.goal > 0 && x.overrides > 0 && (x.closed ? ps < x.goal : x.projPct < x.goal);
   const tile = (cls, lbl, p, amt, sub, goal) => `<div class="itile ${cls}"><div class="it-top">${ring(p, cls, goal)}<div class="it-tx"><span class="label">${lbl}</span><b>${fmt(amt)}</b></div></div><small>${sub}</small></div>`;
   return `<div class="incsplit" aria-label="Where the income goes">
-    <div class="ihead"><span class="label">Where the income goes</span><small>${fmt(inc)} income · ${pc}% committed before any spend</small></div>
+    <div class="ihead"><span class="label">Where the income goes</span><small>${fmt(inc)} income · ${pc}% committed before any spend · savings = chits, RDs, gold, MFs, NPS</small></div>
     <span class="isbar" role="img" aria-label="Loans ${pl}%, other fixed ${pf}%, savings ${pctOf(x.save.plan, inc)}%, everyday ${pd}%"><i class="loan" style="width:${pl}%"></i><i class="fixed" style="width:${pf}%"></i><i class="save${low ? ' low' : ''}" style="width:${pctOf(x.save.plan, inc)}%"></i><i class="daily" style="width:${pd}%"></i></span>
     <div class="itiles">
       ${tile('loan', 'Loans &amp; EMIs', pl, x.loan.plan, x.loan.n ? `${esc(x.loan.names.slice(0, 2).join(', '))}${x.loan.n > 2 ? ' +' + (x.loan.n - 2) : ''}` : 'No loan envelopes')}
       ${tile('fixed', 'Rent &amp; other fixed', pf, x.fixed.plan, x.fixed.n ? `${esc(x.fixed.names.slice(0, 2).join(', '))}${x.fixed.n > 2 ? ' +' + (x.fixed.n - 2) : ''}` : 'Rent, maintenance, insurance, fees')}
-      ${tile('save' + (low ? ' low' : ''), x.closed ? 'Saved &amp; invested' : 'Savings &amp; investments', ps, x.saveAmt, x.goal > 0 ? (low ? `Below the ${x.goal}% goal · ${fmt(gap)} short` : `Meets the ${x.goal}% goal`) : `${ps}% of income`, x.goal)}
+      ${tile('save' + (low ? ' low' : ''), x.closed ? 'Saved &amp; invested' : 'Savings &amp; investments', ps, x.saveAmt, (x.goal > 0 ? (low ? `Below the ${x.goal}% goal · ${fmt(gap)} short` : `Meets the ${x.goal}% goal`) : `${ps}% of income`) + (x.aside.plan ? ` · ${fmt(x.aside.plan)} set aside not counted` : ''), x.goal)}
       ${tile('daily', 'Everyday spending', pd, x.daily.plan, free ? `Groceries, eating out and the rest · ${free}% not in any envelope` : 'Groceries, eating out and the rest')}
     </div>
+    ${track}
+    ${redMonth ? `<p class="ilow" role="status"><b>Overrides broke the goal this month.</b> ${x.overrides} override${x.overrides > 1 ? 's or broken limits' : ' or broken limit'} logged; ${x.closed ? 'savings ended' : 'savings are heading'} below ${x.goal}%.</p>` : ''}
     ${low ? `<p class="ilow" role="status"><b>Savings are low.</b> ${ps}% of income ${x.closed ? 'was saved' : 'is planned for savings'}, below the ${x.goal}% goal you agreed${partnerIds().length ? ' together' : ''}. Saving ${fmt(gap)} more a month would reach it.</p>` : ''}
   </div>`;
 }
@@ -1865,6 +1888,9 @@ const FIXED_NAME_RE = /rent|\bemi\b|loan|chit|maintenance|insurance|\bsip\b|fees
 // Envelopes that are really savings even when set up as spends (an RD, a gold scheme at a jeweller, a chit).
 const SAVINGS_NAME_RE = /\brd\b|\bfd\b|chit|\bsips?\b|jewel|gold|\bnps\b|ppf|mutual|\bmfs?\b|recurring|deposit|invest/i;
 const roundUp = (v, step = 500) => Math.ceil(v / step) * step;
+const roundDown = (v, step = 500) => Math.floor(v / step) * step;
+// Needs are trimmed only down to what was really spent; wants (eating out, shopping, misc, subscriptions) are cut first.
+const ESSENTIAL_CATS = ['groceries', 'health', 'bills', 'baby', 'transport', 'household', 'education', 'rent', 'emi', 'insurance'];
 const TRIP_RE = /\btrip|\btour\b|travel|holiday|vacation|getaway|outing|pilgrim|yatra|flight|hotel|resort|homestay|\btrek|irctc|redbus|bus ticket|train ticket|\bonward\b|return journey/i;
 const OCCASION_RE = /wedding|marriage|reception|engagement|anniversary|birthday|\bparty\b|\bgifts?\b|festival|diwali|deepavali|dussehra|dasara|sankranti|pongal|ugadi|christmas|rakhi|naming|house ?warming|gruhapravesam|griha ?pravesh|send ?off|farewell|\bguests?\b|aunt(ie|y)\b|\buncle\b|relatives|in-?laws|function|ceremony|\bpooja\b|\bpuja\b/i;
 const YEARLY_RE = /\blic\b|premium|insurance|renewal|annual|yearly|passport|\bvisa\b|licen[cs]e|registration|vaccin/i;
@@ -1948,7 +1974,8 @@ async function openReview(k) {
   if (!R) { toast('Set up a month first.'); return; }
   closeSheets(); $('#rv-body').innerHTML = '<p class="quiet">Reading your spends…</p>'; openSheet('reviewSheet');
   const mod = await stmtMod(), learned = loadLearned(), next = shiftKey(R, 1);
-  const hist = Object.keys(months).filter(x => x <= R).sort().slice(-3).map(x => ({ k: x, ...readMonth(mod, x, learned) }));
+  // Every month logged so far (December reads November; January reads November and December; and so on).
+  const hist = Object.keys(months).filter(x => x <= R).sort().map(x => ({ k: x, ...readMonth(mod, x, learned) }));
   const main = hist[hist.length - 1], st = main.st, f = flow(R);
   // Descriptions repeated 3+ times in the catch-all envelope (e.g. "Diapers") that have no envelope of their own.
   const wordKey = x => shortDesc(x).toLowerCase().split(/\s+/).slice(0, 2).join(' ');
@@ -2013,7 +2040,8 @@ async function openReview(k) {
     if (evOut + yrOut > 0) why.push(`${fmt(evOut + yrOut)} for trips, occasions or one-time buys left out`);
     const moved = repeated.reduce((a, [, list]) => a + sumAmt(list.filter(x => x.envelopeId === e.id)), 0);
     if (moved > 0) why.push(`${fmt(moved)} moves to a new envelope below`);
-    return { ...base0, kind: fixed ? 'fixed' : 'regular', parts: { inMis, outMis, aside: evOut + yrOut, moved }, sug, keep: sug > 0 || fixed, why: why.join(' · '), changed: sug !== lim };
+    const ec = main.cats.get(e.id) || new Set(), disc = !fixed && ![...ec].some(c => ESSENTIAL_CATS.includes(c));
+    return { ...base0, disc, kind: fixed ? 'fixed' : 'regular', parts: { inMis, outMis, aside: evOut + yrOut, moved }, sug, keep: sug > 0 || fixed, why: why.join(' · '), changed: sug !== lim };
   });
   // Spends parked in the wrong envelope, grouped "from → to".
   const groups = {};
@@ -2033,33 +2061,82 @@ async function openReview(k) {
     why: `${label(R, true)} had ${fmt(evTotal)} of trips and occasions. Putting this aside each month pays for a year like it, without overrides.`, on: true });
   if (yrTotal >= 2000 && !yearFund) newEnv.push({ name: 'Yearly payments & big buys', type: 'save', limit: roundUp(yrTotal / 12, 100),
     why: `${label(R, true)} had ${fmt(yrTotal)} of yearly payments and one-time buys (${esc(yearly.slice(0, 3).map(v => shortDesc(v.x)).join(', '))}). Spread over 12 months.`, on: true });
-  review = { R, next, rows, misfiled, newEnv, events, yearly, evTotal, yrTotal, tripFund: tripFund ? tripFund.name : '', yearFund: yearFund ? yearFund.name : '',
-    salary: st.salary, saves: st.saveEnv.map(e => ({ id: e.id, name: e.name, limit: +e.limit || 0 })), f };
+  review = { R, next, rows, from: hist[0].k, nMonths: hist.length, misfiled, newEnv, events, yearly, evTotal, yrTotal, tripFund: tripFund ? tripFund.name : '', yearFund: yearFund ? yearFund.name : '',
+    salary: st.salary + sumAmt(moves.filter(m => m.kind === 'in' && m.month === R)), plainSalary: st.salary, saves: st.saveEnv.map(e => ({ id: e.id, name: e.name, limit: +e.limit || 0 })), f, add: {}, addTo: '' };
   renderReview();
+}
+// Savings envelopes in the new plan (existing ones, envelopes becoming savings, new ones), with any amount added from the goal step.
+function reviewSaves(r) {
+  const list = [...r.saves.map(x => ({ id: x.id, name: x.name, amt: x.limit })), ...r.rows.filter(x => x.keep && x.toSave).map(x => ({ id: x.id, name: x.name, amt: +x.sug || 0 })),
+    ...r.newEnv.map((x, i) => ({ id: 'new' + i, name: x.name, amt: x.on && x.type === 'save' ? +x.limit || 0 : -1 })).filter(x => x.amt >= 0)];
+  return list.map(x => ({ ...x, amt: x.amt + (r.add[x.id] || 0), counts: countsForGoal(x) }));
 }
 function reviewTotals(r) {
   const spend = r.rows.filter(x => x.keep && !x.toSave).reduce((a, x) => a + (+x.sug || 0), 0) + r.newEnv.filter(x => x.on && x.type !== 'save').reduce((a, x) => a + (+x.limit || 0), 0);
-  const save = r.saves.reduce((a, x) => a + x.limit, 0) + r.rows.filter(x => x.keep && x.toSave).reduce((a, x) => a + (+x.sug || 0), 0) + r.newEnv.filter(x => x.on && x.type === 'save').reduce((a, x) => a + (+x.limit || 0), 0);
-  return { spend, save, pct: r.salary ? Math.round(save / r.salary * 100) : 0 };
+  const sv = reviewSaves(r), save = sv.reduce((a, x) => a + x.amt, 0), goalSave = sv.filter(x => x.counts).reduce((a, x) => a + x.amt, 0);
+  const goal = rules().savingsGoal, target = Math.round(r.salary * goal / 100), unalloc = r.salary - spend - save;
+  return { spend, save, goalSave, aside: save - goalSave, goal, target, gap: Math.max(0, target - goalSave), unalloc,
+    pct: r.salary ? Math.round(save / r.salary * 100) : 0, gpct: r.salary ? Math.round(goalSave / r.salary * 1000) / 10 : 0 };
+}
+// Where to cut, cheapest pain first: wants down to ~75% of what was really spent, then needs down to what was really spent.
+function cutOptions(r) {
+  const out = [];
+  for (const x of r.rows) {
+    if (!x.keep || x.kind !== 'regular') continue;
+    const base = x.cutFrom != null ? x.cutFrom : +x.sug || 0;
+    const to = x.disc ? Math.max(500, roundDown(Math.max(x.realNow * 0.75, 500))) : roundUp(x.realNow, 500);
+    if (base - to >= 500) out.push({ id: x.id, name: x.name, from: base, to, save: base - to, disc: x.disc, real: x.realNow, on: x.cutFrom != null });
+  }
+  return out.sort((a, b) => (b.disc - a.disc) || (b.save - a.save));
 }
 function reviewTotalsHTML(r) {
-  const t = reviewTotals(r), goal = rules().savingsGoal, low = goal > 0 && r.salary && t.pct < goal, left = r.salary - t.spend - t.save;
-  return `<p class="rvleft ${left < 0 ? 'neg' : ''}">${left >= 0 ? `${fmt(left)} of the ${fmt(r.salary)} salary is not in any envelope (goes to Reserve)` : `${fmt(-left)} more than the ${fmt(r.salary)} salary`}</p>
-    ${low ? `<p class="ilow"><b>Savings are low.</b> ${t.pct}% of salary is below the ${goal}% goal. Saving ${fmt(Math.round(r.salary * goal / 100 - t.save))} more would reach it.</p>` : ''}`;
+  const t = reviewTotals(r);
+  return `<p class="rvleft ${t.unalloc < 0 ? 'neg' : ''}">${t.unalloc >= 0 ? `${fmt(t.unalloc)} of the ${fmt(r.salary)} income is not in any envelope` : `The plan is ${fmt(-t.unalloc)} more than the ${fmt(r.salary)} income`}</p>`;
+}
+// The savings goal, first: where the plan stands and the steps that reach it.
+function goalCardHTML(r) {
+  const t = reviewTotals(r); if (!(t.goal > 0) || !r.salary) return '';
+  const ok = t.gap <= 0, sv = reviewSaves(r).filter(x => x.counts);
+  const meter = `<div class="gmeter" role="img" aria-label="Planned savings ${t.gpct}% of income, goal ${t.goal}%"><i style="width:${Math.min(100, t.gpct)}%"></i><b style="left:${Math.min(100, t.goal)}%"></b></div>`;
+  let h = `<div class="goalcard ${ok ? 'ok' : 'low'}"><div class="ghead"><div><span class="label">Savings goal</span><b>${t.goal}% · ${fmt(t.target)}</b></div><div class="gnow"><span class="label">Planned</span><b>${t.gpct}%</b><small>${fmt(t.goalSave)}</small></div></div>${meter}
+    <p class="gnote">Counts chits, RDs, gold, MFs and NPS only${t.aside ? `. ${fmt(t.aside)} of set-aside funds is not counted` : ''}.${partnerIds().length ? ' The goal is agreed with your partner.' : ''}</p>`;
+  if (ok) { h += `<p class="gok">✓ The plan meets the goal${t.unalloc > 0 ? ` with ${fmt(t.unalloc)} not in any envelope` : ''}.</p>`; }
+  else {
+    // Step 1: money not in any envelope goes to savings.
+    // Cuts already ticked are in the plan, so they show up as unallocated money here. A plan over the income needs that much cut too.
+    const step1 = Math.max(0, Math.min(t.gap, t.unalloc)), need = Math.max(0, t.gap - Math.max(t.unalloc, 0) + Math.max(0, -t.unalloc));
+    const pick = r.addTo && sv.some(x => x.id === r.addTo) ? r.addTo : (sv.slice().sort((a, b) => /mf|mutual|sip/i.test(b.name) - /mf|mutual|sip/i.test(a.name) || b.amt - a.amt)[0] || {}).id;
+    h += `<p class="gshort"><b>${fmt(t.gap)} short</b> of the goal.${t.unalloc < 0 ? ` The plan is also ${fmt(-t.unalloc)} more than the income.` : ''}</p><ol class="gsteps">`;
+    if (step1 > 0) h += `<li><b>Put ${fmt(step1)} of unallocated money into savings</b><span>${sv.length ? `<select data-rv="addto" aria-label="Savings envelope">${sv.map(x => `<option value="${esc(x.id)}" ${x.id === pick ? 'selected' : ''}>${esc(x.name)} (${fmt(x.amt)})</option>`).join('')}</select><button class="btn primary small" data-rv="goal-add" data-amt="${step1}">Add ${fmt(step1)}</button>` : 'Add a chit, RD, gold, MF or NPS envelope first.'}</span></li>`;
+    // Step 2: cuts, wants first.
+    const cuts = cutOptions(r);
+    if (need > 0 || cuts.some(c => c.on)) {
+      let acc = 0; const marked = cuts.map(c => { const needed = !c.on && acc < need; if (needed) acc += c.save; return { ...c, needed }; });
+      const applied = marked.filter(c => c.on).reduce((a, c) => a + c.save, 0);
+      h += `<li><b>${need > 0 ? `Cut ${fmt(need)} more from spending` : 'Cuts applied'}</b>${applied ? `<span class="gok small">✓ ${fmt(applied)} cut so far</span>` : ''}<span class="quiet small">${need > 0 ? 'Wants first, then needs down to what was really spent. Tick to apply.' : ''}</span>
+        <ul class="cuts">${marked.map(c => `<li class="${c.on ? 'on' : c.needed ? 'need' : ''}"><label><input type="checkbox" data-rv="cut" data-id="${esc(c.id)}" ${c.on ? 'checked' : ''}><span><b>${esc(c.name)}</b> <s>${fmt(c.from)}</s> → ${fmt(c.to)}<small>${c.disc ? 'Want' : 'Need'} · ${label(r.R, true)} regular spends ${fmt(c.real)}${c.needed ? ' · suggested' : ''}</small></span><em>+${fmt(c.save)}</em></label></li>`).join('') || '<li class="quiet small">No everyday envelope has room to cut.</li>'}</ul></li>`;
+      const left = need - marked.filter(c => !c.on).reduce((a, c) => a + c.save, 0);
+      if (need === 0 && step1 === 0 && t.gap > 0) {} // unreachable: a gap with no need means unallocated money covers it
+      if (left > 0) h += `<li><b>Still ${fmt(left)} short after every cut</b><span class="quiet small">Loans, rent and other fixed payments aren't cut here. Options: prepay a loan from Reserve to lower future EMIs, or agree a lower goal (Account → Rules${partnerIds().length ? ', needs your partner’s approval' : ''}).</span></li>`;
+    }
+    h += '</ol>';
+  }
+  return h + '</div>';
 }
 function renderReview() {
   const r = review, st = stats(r.R), closed = r.R < THIS, t = reviewTotals(r);
-  const oldSpend = st.budget, oldSave = r.saves.reduce((a, x) => a + x.limit, 0), oldPct = r.salary ? Math.round(oldSave / r.salary * 100) : 0;
+  const oldSave = sumLim(st.env.filter(countsForGoal)), oldSpend = sumLim(st.env) - oldSave, oldPct = r.salary ? Math.round(oldSave / r.salary * 1000) / 10 : 0;
   const delta = (a, b) => { const d = b - a; return d === 0 ? '<span class="dpill same">Same</span>' : `<span class="dpill ${d > 0 ? 'up' : 'down'}">${d > 0 ? '▲' : '▼'} ${fmt(Math.abs(d))}</span>`; };
   const chip = (txt, cls = '') => `<span class="rchip ${cls}">${txt}</span>`;
   // Top: last month's plan next to the new one.
-  let h = `<div class="rvhead"><h2>${label(r.next)} plan</h2><p class="quiet small">From ${closed ? 'what happened in' : 'so far in'} ${label(r.R)}. Every amount can be changed.</p></div>
+  let h = `<div class="rvhead"><h2>${label(r.next)} plan</h2><p class="quiet small">Based on ${r.nMonths > 1 ? `${r.nMonths} months of transactions, ${label(r.from, true)} to ${label(r.R, true)}` : `${closed ? 'transactions in' : 'transactions so far in'} ${label(r.R)}`}. Every amount can be changed.</p></div>
     <div class="cmp">
-      <div class="cmpcol"><span class="label">${label(r.R, true)} plan</span><b>${fmt(oldSpend)}</b><small>spending</small><b class="sv">${fmt(oldSave)}</b><small>saving · ${oldPct}% of salary</small></div>
+      <div class="cmpcol"><span class="label">${label(r.R, true)} plan</span><b>${fmt(oldSpend)}</b><small>spending</small><b class="sv">${fmt(oldSave)}</b><small>savings · ${oldPct}% of income</small></div>
       <div class="cmparrow" aria-hidden="true">→</div>
-      <div class="cmpcol new"><span class="label">${label(r.next, true)} plan</span><b id="cmp-spend">${fmt(t.spend)}</b><small>spending</small><b class="sv" id="cmp-save">${fmt(t.save)}</b><small id="cmp-pct">saving · ${t.pct}% of salary</small></div>
+      <div class="cmpcol new"><span class="label">${label(r.next, true)} plan</span><b id="cmp-spend">${fmt(t.spend + t.aside)}</b><small>spending</small><b class="sv" id="cmp-save">${fmt(t.goalSave)}</b><small id="cmp-pct">savings · ${t.gpct}% of income</small></div>
     </div>
-    <div id="rv-totals">${reviewTotalsHTML(r)}</div>`;
+    <div id="rv-totals">${reviewTotalsHTML(r)}</div>
+    <div id="rv-goal">${goalCardHTML(r)}</div>`;
   // What was set aside (not carried into next month), as tiles.
   const asideTiles = [
     ...r.events.map(g => ({ icon: g.kind === 'trip' ? '🧳' : '🎉', name: g.name, amt: g.total, sub: `${g.list.length} spend${g.list.length > 1 ? 's' : ''}${g.elsewhere ? ` · ${fmt(g.elsewhere)} logged in other envelopes` : ''}`, eg: g.eg })),
@@ -2112,7 +2189,13 @@ $('#rv-body').addEventListener('input', ev => {
   const t = ev.target, r = review; if (!r) return;
   const row = t.dataset.id ? r.rows.find(x => x.id === t.dataset.id) : null, ne = t.dataset.i != null ? r.newEnv[+t.dataset.i] : null;
   const pill = x => { const d = x.sug - x.lim; return !x.keep ? '<span class="dpill drop">Not in plan</span>' : d === 0 ? '<span class="dpill same">Same</span>' : `<span class="dpill ${d > 0 ? 'up' : 'down'}">${d > 0 ? '▲' : '▼'} ${fmt(Math.abs(d))}</span>`; };
-  if (t.dataset.rv === 'lim' && row) { row.sug = Math.round(+t.value || 0); if (row.sug > 0 && !row.keep) { row.keep = true; const cb = t.closest('.rvc').querySelector('[data-rv="row"]'); cb.checked = true; t.closest('.rvc').classList.remove('off'); } }
+  if (t.dataset.rv === 'addto') { r.addTo = t.value; return; }
+  if (t.dataset.rv === 'cut' && row) { // apply or undo a suggested cut, then redraw
+    if (t.checked) { const c = cutOptions(r).find(c => c.id === row.id); if (c) { row.cutFrom = row.sug; row.sug = c.to; row.changed = row.sug !== row.lim; } }
+    else if (row.cutFrom != null) { row.sug = row.cutFrom; delete row.cutFrom; row.changed = row.sug !== row.lim; }
+    rerenderReview(); return;
+  }
+  if (t.dataset.rv === 'lim' && row) { if (row.cutFrom != null) delete row.cutFrom; row.sug = Math.round(+t.value || 0); if (row.sug > 0 && !row.keep) { row.keep = true; const cb = t.closest('.rvc').querySelector('[data-rv="row"]'); cb.checked = true; t.closest('.rvc').classList.remove('off'); } }
   else if (t.dataset.rv === 'row' && row) { row.keep = t.checked; t.closest('.rvc').classList.toggle('off', !t.checked); const li = t.closest('.rvc').querySelector('[data-rv="lim"]'); li.value = t.checked ? row.sug : 0; }
   else if (t.dataset.rv === 'newlim' && ne) ne.limit = Math.round(+t.value || 0);
   else if (t.dataset.rv === 'newname' && ne) ne.name = t.value;
@@ -2124,11 +2207,15 @@ $('#rv-body').addEventListener('input', ev => {
     if (bar) { const i = bar.querySelector('.spent'); i.style.width = Math.min(100, pc) + '%'; i.classList.toggle('over', row.realNow > row.sug); bar.hidden = !row.keep; }
     if (capEl) { capEl.textContent = `${label(r.R, true)} spends fill ${pc}% of the new limit`; capEl.hidden = !row.keep; }
   }
-  const tt = reviewTotals(r); $('#cmp-spend').textContent = fmt(tt.spend); $('#cmp-save').textContent = fmt(tt.save); $('#cmp-pct').textContent = `saving · ${tt.pct}% of salary`;
-  $('#rv-totals').innerHTML = reviewTotalsHTML(r);
+  const tt = reviewTotals(r); $('#cmp-spend').textContent = fmt(tt.spend + tt.aside); $('#cmp-save').textContent = fmt(tt.goalSave); $('#cmp-pct').textContent = `savings · ${tt.gpct}% of income`;
+  $('#rv-totals').innerHTML = reviewTotalsHTML(r); $('#rv-goal').innerHTML = goalCardHTML(r);
 });
+// Redraw the review without losing the scroll position.
+function rerenderReview() { const sc = $('#rv-body').closest('.sheet-in') || $('#rv-body').parentElement, top = sc.scrollTop; renderReview(); sc.scrollTop = top; }
 $('#rv-body').addEventListener('click', ev => {
   if (ev.target.closest('[data-close-rv]')) { closeSheets(); return; }
+  const ga = ev.target.closest('[data-rv="goal-add"]');
+  if (ga) { const r = review, id = $('#rv-body [data-rv="addto"]').value; r.addTo = id; r.add[id] = (r.add[id] || 0) + (+ga.dataset.amt || 0); rerenderReview(); toast(`${fmt(+ga.dataset.amt)} added to savings`); return; }
   if (!ev.target.closest('[data-rv="use"]')) return;
   const r = review; closeSheets(); cur = r.next; render();
   // Same envelope ids as before, so savings totals and history carry on.
@@ -2137,10 +2224,10 @@ $('#rv-body').addEventListener('click', ev => {
   planDraft.envelopes = planDraft.envelopes.flatMap(e => {
     const x = byId.get(e.id) || r.rows.find(y => y.name.trim().toLowerCase() === String(e.name).trim().toLowerCase());
     if (!x) return [e];
-    return x.keep ? [{ ...e, limit: x.sug, ...(x.toSave ? { type: 'save' } : {}) }] : [];
-  });
-  for (const x of r.newEnv.filter(x => x.on && x.name.trim())) if (!planDraft.envelopes.some(e => String(e.name).trim().toLowerCase() === x.name.trim().toLowerCase())) planDraft.envelopes.push({ id: uid(), name: x.name.trim(), limit: x.limit, type: x.type || 'spend' });
-  if (!+$('#plan-salary').value && r.salary) $('#plan-salary').value = r.salary;
+    return x.keep ? [{ ...e, limit: x.sug + (r.add[x.id] || 0), ...(x.toSave ? { type: 'save' } : {}) }] : [];
+  }).map(e => r.saves.some(v => v.id === e.id) && r.add[e.id] ? { ...e, limit: (+e.limit || 0) + r.add[e.id] } : e);
+  r.newEnv.forEach((x, i) => { if (!x.on || !x.name.trim() || planDraft.envelopes.some(e => String(e.name).trim().toLowerCase() === x.name.trim().toLowerCase())) return; planDraft.envelopes.push({ id: uid(), name: x.name.trim(), limit: x.limit + (x.type === 'save' ? r.add['new' + i] || 0 : 0), type: x.type || 'spend' }); });
+  if (!+$('#plan-salary').value && r.plainSalary) $('#plan-salary').value = r.plainSalary;
   renderPlanRows(); toast('Check the amounts and tap Save');
 });
 

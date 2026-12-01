@@ -608,3 +608,45 @@ td,th{font-family:var(--f-body)}
 .samebox[open]>summary .rvh::after{content:"Hide"}
 .samebox>summary small{color:var(--muted);font-size:.78rem}
 .samebox .rvcards{margin-top:8px}
+
+/* savings goal engine */
+.goalcard{display:flex;flex-direction:column;gap:8px;padding:14px;border-radius:14px;background:var(--card);border:1.5px solid var(--line);color:var(--ink)}
+.goalcard.low{border-color:var(--over);background:color-mix(in srgb,var(--over-soft) 45%,var(--card))}
+.goalcard.ok{border-color:var(--green);background:color-mix(in srgb,var(--green) 8%,var(--card))}
+.ghead{display:flex;justify-content:space-between;align-items:flex-end;gap:10px}
+.ghead>div{display:flex;flex-direction:column;min-width:0}
+.ghead b{font-family:var(--f-mono);font-variant-numeric:tabular-nums;font-size:1.15rem}
+.gnow{text-align:right;align-items:flex-end}
+.gnow small{color:var(--muted);font-size:.75rem;font-family:var(--f-mono)}
+.goalcard.low .gnow b{color:var(--over)} .goalcard.ok .gnow b{color:var(--green)}
+.gmeter{position:relative;height:12px;border-radius:99px;background:var(--flap)}
+.gmeter i{position:absolute;left:0;top:0;bottom:0;border-radius:99px;background:var(--green)}
+.goalcard.low .gmeter i{background:var(--over)}
+.gmeter b{position:absolute;top:-4px;bottom:-4px;width:3px;border-radius:2px;background:var(--ink);transform:translateX(-50%)}
+.gnote{margin:0;font-size:.75rem;color:var(--muted)}
+.gok{margin:0;font-weight:600;color:var(--green)}
+.gshort{margin:0;color:var(--over)}
+.gsteps{margin:0;padding-left:1.3rem;display:flex;flex-direction:column;gap:12px}
+.gsteps>li>b{display:block;margin-bottom:4px}
+.gsteps>li>span{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.gsteps select{max-width:100%;min-width:0;flex:1 1 10rem;font-size:.85rem;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+.btn.small{padding:6px 12px;font-size:.85rem;min-height:0}
+.cuts{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
+.cuts label{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:10px;background:var(--card);border:1px solid var(--line);cursor:pointer}
+.cuts li.need label{border-color:var(--warn);background:color-mix(in srgb,var(--warn-soft) 50%,var(--card))}
+.cuts li.on label{border-color:var(--green);background:color-mix(in srgb,var(--green) 10%,var(--card))}
+.cuts input{width:18px;height:18px;margin:0;flex:none;accent-color:var(--green)}
+.cuts label>span{flex:1;min-width:0;font-size:.86rem}
+.cuts s{color:var(--muted)}
+.cuts small{display:block;color:var(--muted);font-size:.72rem}
+.cuts em{font-style:normal;font-family:var(--f-mono);font-weight:700;color:var(--green);white-space:nowrap}
+.goalstrip{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.goalstrip>div{display:flex;flex-direction:column;padding:10px;border-radius:12px;background:var(--paper);border:1px solid var(--line);min-width:0}
+.goalstrip b{font-family:var(--f-mono);font-variant-numeric:tabular-nums;font-size:1.1rem}
+.goalstrip small{color:var(--muted);font-size:.72rem}
+.goalstrip.low>div:first-child{border-color:var(--over);background:var(--over-soft)}
+.goalstrip.low>div:first-child b{color:var(--over)}
+.goalstrip.ok>div:first-child b{color:var(--green)}
+.goalline{display:block;margin-top:6px;font-size:.82rem;font-weight:600}
+.goalline.low{color:var(--over)} .goalline.ok{color:var(--green)}
+.btn.wide{width:100%;margin-bottom:8px}

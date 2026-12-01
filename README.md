@@ -66,3 +66,8 @@ is still matched by amount and date. The user can correct each one's kind; the c
   regular / trip-or-occasion / yearly-or-one-time. Only regular spends set next month's limits. A trip's own envelope, and
   spends naming it elsewhere (typo-tolerant), are not carried forward. Envelopes named like RDs, gold schemes or chits are
   suggested as savings. Trips/occasions and yearly payments get savings suggestions (total ÷ 12) unless one already exists.
+- **Savings-goal engine** (Dec 2026): only chits, RDs, gold, MFs and NPS count towards the agreed goal (% of each month's income;
+  earlier Reserve never counts). The month review starts from the goal: put unallocated money into savings, then suggested
+  cuts (wants down to ~75% of real spend, needs down to real spend; fixed payments never cut), then what's still short.
+  Plan editor warns below the goal (never blocks). Home shows "On track for X%" and "Safe to spend today"; overrides that
+  break the goal mark the month red. "Create envelopes based on past transactions" reads every month logged so far.
