@@ -1989,14 +1989,14 @@ async function openReview(k) {
     // A trip or occasion's own envelope: shown, but not carried into next month.
     if (main.eventEnvs.includes(e)) {
       const linked = main.events.filter(v => v.group === e.name), days = daySpan(linked.filter(v => v.own).map(v => v.x));
-      return { ...base0, sug: roundUp(Math.max(logged, lim), 100), keep: false, oneOff: eventKind(e.name), changed: false,
+      return { ...base0, kind: 'event', parts: { total: sumAmt(linked.map(v => v.x)), elsewhere: sumAmt(linked.filter(v => !v.own).map(v => v.x)), days }, sug: roundUp(Math.max(logged, lim), 100), keep: false, oneOff: eventKind(e.name), changed: false,
         why: `One-off ${eventKind(e.name)} in ${label(R, true)}: ${fmt(sumAmt(linked.map(v => v.x)))} in all${linked.some(v => !v.own) ? ', counting spends for it logged in other envelopes' : ''}. Not carried into ${label(next, true)}; tick it if another is planned.` };
     }
     // A savings envelope set up as a spend (an RD, a gold scheme): suggest counting it as savings.
     if (main.asSaving(e)) {
       const why = [`Looks like savings, not spending. It will count towards the savings goal`];
       if (outMis + yrOut + evOut > 0) why.push(`${fmt(outMis + yrOut + evOut)} of spends logged here are counted where they belong`);
-      return { ...base0, sug: lim, keep: true, toSave: true, why: why.join(' · '), changed: false };
+      return { ...base0, kind: 'save', parts: { aside: outMis + yrOut + evOut }, sug: lim, keep: true, toSave: true, why: why.join(' · '), changed: false };
     }
     let sug = lim; const why = [];
     if (fixed) { sug = Math.max(lim, Math.round(realNow)); why.push(realNow > lim ? `Paid ${fmt(realNow)} against ${fmt(lim)}` : 'Fixed payment, kept the same'); }
@@ -2013,7 +2013,7 @@ async function openReview(k) {
     if (evOut + yrOut > 0) why.push(`${fmt(evOut + yrOut)} for trips, occasions or one-time buys left out`);
     const moved = repeated.reduce((a, [, list]) => a + sumAmt(list.filter(x => x.envelopeId === e.id)), 0);
     if (moved > 0) why.push(`${fmt(moved)} moves to a new envelope below`);
-    return { ...base0, sug, keep: sug > 0 || fixed, why: why.join(' · '), changed: sug !== lim };
+    return { ...base0, kind: fixed ? 'fixed' : 'regular', parts: { inMis, outMis, aside: evOut + yrOut, moved }, sug, keep: sug > 0 || fixed, why: why.join(' · '), changed: sug !== lim };
   });
   // Spends parked in the wrong envelope, grouped "from → to".
   const groups = {};
@@ -2044,48 +2044,87 @@ function reviewTotals(r) {
 }
 function reviewTotalsHTML(r) {
   const t = reviewTotals(r), goal = rules().savingsGoal, low = goal > 0 && r.salary && t.pct < goal, left = r.salary - t.spend - t.save;
-  return `<p class="sttotal alloc">Spending ${fmt(t.spend)} · Saving ${fmt(t.save)} (${t.pct}%) · ${left >= 0 ? `${fmt(left)} not in any envelope` : `${fmt(-left)} more than the salary`} · salary ${fmt(r.salary)}</p>
+  return `<p class="rvleft ${left < 0 ? 'neg' : ''}">${left >= 0 ? `${fmt(left)} of the ${fmt(r.salary)} salary is not in any envelope (goes to Reserve)` : `${fmt(-left)} more than the ${fmt(r.salary)} salary`}</p>
     ${low ? `<p class="ilow"><b>Savings are low.</b> ${t.pct}% of salary is below the ${goal}% goal. Saving ${fmt(Math.round(r.salary * goal / 100 - t.save))} more would reach it.</p>` : ''}`;
 }
 function renderReview() {
-  const r = review, st = stats(r.R), closed = r.R < THIS;
-  let h = `<h2>${closed ? 'Review of' : 'So far in'} ${label(r.R)}</h2>
-    <div class="stfacts">
-      <div><span class="label">Spent</span><b>${fmt(st.spent)}</b><small>of ${fmt(st.budget)} budgeted</small></div>
-      <div><span class="label">${closed ? 'Moved to Reserve' : 'Unspent so far'}</span><b class="${r.f.toReserve < 0 ? 'neg' : 'pos'}">${fmt(r.f.toReserve)}</b><small>${r.f.toReserve < 0 ? 'more went out than came in' : 'salary and money in, minus spends and savings'}</small></div>
-      <div><span class="label">Trips &amp; occasions</span><b>${fmt(r.evTotal)}</b><small>not carried into ${label(r.next, true)}</small></div>
-      <div><span class="label">Yearly &amp; one-time</span><b>${fmt(r.yrTotal)}</b><small>premiums, documents, big buys</small></div>
+  const r = review, st = stats(r.R), closed = r.R < THIS, t = reviewTotals(r);
+  const oldSpend = st.budget, oldSave = r.saves.reduce((a, x) => a + x.limit, 0), oldPct = r.salary ? Math.round(oldSave / r.salary * 100) : 0;
+  const delta = (a, b) => { const d = b - a; return d === 0 ? '<span class="dpill same">Same</span>' : `<span class="dpill ${d > 0 ? 'up' : 'down'}">${d > 0 ? '▲' : '▼'} ${fmt(Math.abs(d))}</span>`; };
+  const chip = (txt, cls = '') => `<span class="rchip ${cls}">${txt}</span>`;
+  // Top: last month's plan next to the new one.
+  let h = `<div class="rvhead"><h2>${label(r.next)} plan</h2><p class="quiet small">From ${closed ? 'what happened in' : 'so far in'} ${label(r.R)}. Every amount can be changed.</p></div>
+    <div class="cmp">
+      <div class="cmpcol"><span class="label">${label(r.R, true)} plan</span><b>${fmt(oldSpend)}</b><small>spending</small><b class="sv">${fmt(oldSave)}</b><small>saving · ${oldPct}% of salary</small></div>
+      <div class="cmparrow" aria-hidden="true">→</div>
+      <div class="cmpcol new"><span class="label">${label(r.next, true)} plan</span><b id="cmp-spend">${fmt(t.spend)}</b><small>spending</small><b class="sv" id="cmp-save">${fmt(t.save)}</b><small id="cmp-pct">saving · ${t.pct}% of salary</small></div>
+    </div>
+    <div id="rv-totals">${reviewTotalsHTML(r)}</div>`;
+  // What was set aside (not carried into next month), as tiles.
+  const asideTiles = [
+    ...r.events.map(g => ({ icon: g.kind === 'trip' ? '🧳' : '🎉', name: g.name, amt: g.total, sub: `${g.list.length} spend${g.list.length > 1 ? 's' : ''}${g.elsewhere ? ` · ${fmt(g.elsewhere)} logged in other envelopes` : ''}`, eg: g.eg })),
+    ...(r.yearly.length ? [{ icon: '📅', name: 'Yearly & one-time', amt: r.yrTotal, sub: `${r.yearly.length} payment${r.yearly.length > 1 ? 's' : ''}`, eg: r.yearly.slice(0, 4).map(v => `${shortDesc(v.x)} ${fmt(v.x.amount)}`) }] : []),
+  ];
+  if (asideTiles.length) h += `<h3 class="rvh">Set aside — not carried into ${label(r.next, true)} <span>${fmt(r.evTotal + r.yrTotal)}</span></h3>
+    <div class="aside">${asideTiles.map(a => `<details class="atile"><summary><span class="aic" aria-hidden="true">${a.icon}</span><span class="atx"><b>${esc(a.name)}</b><small>${a.sub}</small></span><span class="aamt">${fmt(a.amt)}</span></summary><p>${esc(a.eg.join(' · '))}</p></details>`).join('')}</div>`;
+  if (r.misfiled.length) h += `<details class="atile mis"><summary><span class="aic" aria-hidden="true">↪</span><span class="atx"><b>Logged in a different envelope</b><small>${r.misfiled.length} kind${r.misfiled.length > 1 ? 's' : ''} of spend, counted where they belong</small></span><span class="aamt">${fmt(r.misfiled.reduce((a, g) => a + g.total, 0))}</span></summary>
+    <ul class="mvl">${r.misfiled.map(g => `<li><span>${esc(g.from.name)} <i>→</i> <b>${esc(g.to.name)}</b><small>${esc(g.list.slice(0, 3).map(shortDesc).join(', '))}</small></span><span class="aamt">${fmt(g.total)}</span></li>`).join('')}</ul></details>`;
+  // Envelope cards: was → new.
+  const card = x => {
+    const p = x.parts || {}, chips = [];
+    if (x.kind === 'regular' || x.kind === 'fixed') {
+      chips.push(chip(`Spent ${fmt(x.realNow)}`, x.realNow > x.lim ? 'bad' : 'ok'));
+      if (p.inMis > 0) chips.push(chip(`+${fmt(p.inMis)} from other envelopes`));
+      if (p.outMis > 0) chips.push(chip(`−${fmt(p.outMis)} moved out`));
+      if (p.aside > 0) chips.push(chip(`−${fmt(p.aside)} set aside`, 'aside'));
+      if (p.moved > 0) chips.push(chip(`−${fmt(p.moved)} to a new envelope`));
+    } else if (x.kind === 'save') { chips.push(chip('Counts as saving', 'save')); if (p.aside > 0) chips.push(chip(`−${fmt(p.aside)} of spends moved out`)); }
+    else if (x.kind === 'event') chips.push(chip(`${fmt(p.total)} in all${p.days ? ` · ${p.days} days` : ''}`, 'aside'));
+    const tag = x.oneOff ? '<span class="rtag ev">One-off</span>' : x.toSave ? '<span class="rtag sv">→ Saving</span>' : '';
+    return `<div class="rvc${x.keep ? '' : ' off'} k-${x.kind}">
+      <div class="rvtop"><input type="checkbox" data-rv="row" data-id="${esc(x.id)}" ${x.keep ? 'checked' : ''} aria-label="Keep ${esc(x.name)}"><b class="rvn">${esc(x.name)}</b>${tag}</div>
+      <div class="rvnums"><span class="was"><small>Was</small><s>${fmt(x.lim)}</s></span><span class="arr" aria-hidden="true">→</span>
+        <label class="now"><small>New</small><span class="rs">₹</span><input class="lim" type="number" inputmode="numeric" min="0" step="100" data-rv="lim" data-id="${esc(x.id)}" value="${x.keep ? x.sug : 0}" aria-label="New limit for ${esc(x.name)}"></label>
+        <span data-delta="${esc(x.id)}">${x.keep ? delta(x.lim, x.sug) : '<span class="dpill drop">Not in plan</span>'}</span></div>
+      ${x.kind === 'regular' && x.keep ? `<div class="rbar" data-bar="${esc(x.id)}" role="img" aria-label="${label(r.R, true)} regular spends ${fmt(x.realNow)} against the new limit ${fmt(x.sug)}"><i class="spent${x.realNow > x.sug ? ' over' : ''}" style="width:${Math.min(100, Math.round(x.realNow / Math.max(x.sug, 1) * 100))}%"></i></div><small class="rbcap" data-cap="${esc(x.id)}">${label(r.R, true)} spends fill ${Math.round(x.realNow / Math.max(x.sug, 1) * 100)}% of the new limit</small>` : ''}
+      <div class="rchips">${chips.join('')}</div>
+      <details class="why"><summary>Why</summary><p>${esc(x.why)}</p></details>
     </div>`;
-  if (r.events.length) h += `<details class="stsec" open><summary>Trips &amp; occasions (${fmt(r.evTotal)})</summary><ul class="stlist">${r.events.map(g => `<li><span><b>${esc(g.name)}</b> · ${fmt(g.total)}<small>${g.list.length} spend${g.list.length > 1 ? 's' : ''}${g.elsewhere ? `, ${fmt(g.elsewhere)} of it logged in other envelopes` : ''}: ${esc(g.eg.join(', '))}${g.list.length > g.eg.length ? '…' : ''}</small></span></li>`).join('')}</ul>
-    <p class="quiet small">Kept out of next month's limits.${r.tripFund ? ` Your ${esc(r.tripFund)} envelope saves for these.` : ''}</p></details>`;
-  if (r.yearly.length) h += `<details class="stsec" open><summary>Yearly payments &amp; one-time buys (${fmt(r.yrTotal)})</summary><ul class="stlist">${r.yearly.map(v => `<li><span><b>${esc(shortDesc(v.x) || 'Spend')}</b> · ${fmt(v.x.amount)}<small>${v.kind === 'buy' ? 'One-time buy' : 'Yearly or occasional payment'} · logged in ${esc(v.from)}</small></span></li>`).join('')}</ul>
-    <p class="quiet small">Kept out of next month's limits.${r.yearFund ? ` Your ${esc(r.yearFund)} envelope saves for these.` : ''}</p></details>`;
-  if (r.misfiled.length) h += `<details class="stsec"><summary>Regular spends in a different envelope (${r.misfiled.length})</summary><ul class="stlist">${r.misfiled.map(g => `<li><span>${fmt(g.total)} in <b>${esc(g.from.name)}</b> looks like <b>${esc(g.to.name)}</b><small>${g.list.length} spend${g.list.length > 1 ? 's' : ''}: ${esc(g.list.slice(0, 4).map(shortDesc).join(', '))}${g.ranOut ? ` · ${esc(g.to.name)} ran out on the ${ordinal(g.ranOut)}` : ''}</small></span></li>`).join('')}</ul>
-    <p class="quiet small">Counted where they really belong in the plan below.</p></details>`;
-  h += `<h2>Plan for ${label(r.next)}</h2><p class="quiet" style="margin:0">Based on regular spends only${Object.keys(months).filter(x => x <= r.R).length > 1 ? ', averaged over recent months' : ''}. Change any amount; untick to leave an envelope out.</p><div class="sugs">`;
-  for (const x of r.rows) h += `<div class="sug${x.keep ? '' : ' off'}"><input type="checkbox" data-rv="row" data-id="${esc(x.id)}" ${x.keep ? 'checked' : ''} aria-label="Keep ${esc(x.name)}">
-      <div style="min-width:0"><b>${esc(x.name)}</b>${x.oneOff ? '<span class="tag">One-off</span>' : x.toSave ? '<span class="tag">Saving</span>' : x.changed ? `<span class="tag">${x.sug > x.lim ? 'Raise' : 'Lower'}</span>` : ''}</div>
-      <input class="lim" type="number" inputmode="numeric" min="0" step="100" data-rv="lim" data-id="${esc(x.id)}" value="${x.sug}" aria-label="Limit for ${esc(x.name)}">
-      <div class="meta">Was ${fmt(x.lim)} · ${esc(x.why)}</div></div>`;
-  h += '</div>';
-  if (r.newEnv.length) h += `<h2>New envelopes</h2><div class="sugs">${r.newEnv.map((x, i) => `<div class="sug${x.on ? '' : ' off'}"><input type="checkbox" data-rv="new" data-i="${i}" ${x.on ? 'checked' : ''} aria-label="Add ${esc(x.name)}">
-      <div style="min-width:0"><input class="nm" data-rv="newname" data-i="${i}" value="${esc(x.name)}" maxlength="40" aria-label="Envelope name"><span class="tag">${x.type === 'save' ? 'New saving' : 'New'}</span></div>
-      <input class="lim" type="number" inputmode="numeric" min="0" step="100" data-rv="newlim" data-i="${i}" value="${x.limit}" aria-label="Limit">
-      <div class="meta">${x.why}</div></div>`).join('')}</div>`;
+  };
+  const groups = [
+    ['Changing', r.rows.filter(x => x.kind === 'regular' && x.changed)],
+    ['Becoming savings', r.rows.filter(x => x.kind === 'save')],
+    ['Not carried over', r.rows.filter(x => x.kind === 'event')],
+  ];
+  for (const [name, list] of groups) if (list.length) h += `<h3 class="rvh">${name} <span>${list.length}</span></h3><div class="rvcards">${list.map(card).join('')}</div>`;
+  if (r.newEnv.length) h += `<h3 class="rvh">New envelopes <span>${r.newEnv.length}</span></h3><div class="rvcards">${r.newEnv.map((x, i) => `<div class="rvc new${x.on ? '' : ' off'}">
+      <div class="rvtop"><input type="checkbox" data-rv="new" data-i="${i}" ${x.on ? 'checked' : ''} aria-label="Add ${esc(x.name)}"><input class="nm" data-rv="newname" data-i="${i}" value="${esc(x.name)}" maxlength="40" aria-label="Envelope name"><span class="rtag ${x.type === 'save' ? 'sv' : 'nw'}">${x.type === 'save' ? 'New saving' : 'New'}</span></div>
+      <div class="rvnums"><span class="was"><small>Was</small>—</span><span class="arr" aria-hidden="true">→</span>
+        <label class="now"><small>New</small><span class="rs">₹</span><input class="lim" type="number" inputmode="numeric" min="0" step="100" data-rv="newlim" data-i="${i}" value="${x.limit}" aria-label="Amount"></label></div>
+      <details class="why"><summary>Why</summary><p>${x.why}</p></details></div>`).join('')}</div>`;
+  const same = r.rows.filter(x => (x.kind === 'fixed' || (x.kind === 'regular' && !x.changed)));
+  if (same.length) h += `<details class="samebox"><summary><h3 class="rvh">Staying the same <span>${same.length}</span></h3><small>${esc(same.slice(0, 4).map(x => x.name).join(', '))}${same.length > 4 ? '…' : ''}</small></summary><div class="rvcards">${same.map(card).join('')}</div></details>`;
   if (r.saves.length) h += `<p class="quiet small">Savings envelopes stay as they are: ${r.saves.map(x => `${esc(x.name)} ${fmt(x.limit)}`).join(', ')}.</p>`;
-  h += `<div id="rv-totals">${reviewTotalsHTML(r)}</div>
-    <div class="sheet-actions"><div class="row"><button class="btn primary" data-rv="use">Use for ${label(r.next, true)}</button><button class="btn ghost" data-close-rv>Close</button></div></div>`;
+  h += `<div class="sheet-actions"><div class="row"><button class="btn primary" data-rv="use">Use for ${label(r.next, true)}</button><button class="btn ghost" data-close-rv>Close</button></div></div>`;
   $('#rv-body').innerHTML = h;
 }
 $('#rv-body').addEventListener('input', ev => {
   const t = ev.target, r = review; if (!r) return;
   const row = t.dataset.id ? r.rows.find(x => x.id === t.dataset.id) : null, ne = t.dataset.i != null ? r.newEnv[+t.dataset.i] : null;
-  if (t.dataset.rv === 'lim' && row) row.sug = Math.round(+t.value || 0);
-  else if (t.dataset.rv === 'row' && row) { row.keep = t.checked; t.closest('.sug').classList.toggle('off', !t.checked); }
+  const pill = x => { const d = x.sug - x.lim; return !x.keep ? '<span class="dpill drop">Not in plan</span>' : d === 0 ? '<span class="dpill same">Same</span>' : `<span class="dpill ${d > 0 ? 'up' : 'down'}">${d > 0 ? '▲' : '▼'} ${fmt(Math.abs(d))}</span>`; };
+  if (t.dataset.rv === 'lim' && row) { row.sug = Math.round(+t.value || 0); if (row.sug > 0 && !row.keep) { row.keep = true; const cb = t.closest('.rvc').querySelector('[data-rv="row"]'); cb.checked = true; t.closest('.rvc').classList.remove('off'); } }
+  else if (t.dataset.rv === 'row' && row) { row.keep = t.checked; t.closest('.rvc').classList.toggle('off', !t.checked); const li = t.closest('.rvc').querySelector('[data-rv="lim"]'); li.value = t.checked ? row.sug : 0; }
   else if (t.dataset.rv === 'newlim' && ne) ne.limit = Math.round(+t.value || 0);
   else if (t.dataset.rv === 'newname' && ne) ne.name = t.value;
-  else if (t.dataset.rv === 'new' && ne) { ne.on = t.checked; t.closest('.sug').classList.toggle('off', !t.checked); }
+  else if (t.dataset.rv === 'new' && ne) { ne.on = t.checked; t.closest('.rvc').classList.toggle('off', !t.checked); }
   else return;
+  if (row) {
+    const id = CSS.escape(row.id), d = $(`[data-delta="${id}"]`), bar = $(`[data-bar="${id}"]`), capEl = $(`[data-cap="${id}"]`); if (d) d.innerHTML = pill(row);
+    const pc = Math.round(row.realNow / Math.max(row.sug, 1) * 100);
+    if (bar) { const i = bar.querySelector('.spent'); i.style.width = Math.min(100, pc) + '%'; i.classList.toggle('over', row.realNow > row.sug); bar.hidden = !row.keep; }
+    if (capEl) { capEl.textContent = `${label(r.R, true)} spends fill ${pc}% of the new limit`; capEl.hidden = !row.keep; }
+  }
+  const tt = reviewTotals(r); $('#cmp-spend').textContent = fmt(tt.spend); $('#cmp-save').textContent = fmt(tt.save); $('#cmp-pct').textContent = `saving · ${tt.pct}% of salary`;
   $('#rv-totals').innerHTML = reviewTotalsHTML(r);
 });
 $('#rv-body').addEventListener('click', ev => {
